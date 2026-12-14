@@ -17,6 +17,7 @@ It only reads from ESPN and never writes to it. The system proposes, alerts, and
 - **News pipeline:** merges and de-duplicates player news from ESPN, RotoWire, and NBC Sports, flags urgent items (injuries, role changes, trades), and detects team changes and injury-status changes, such as a pushed-back return date, even when there is no news item.
 - **Projection adjustments:** scales rest-of-season value by each player's likely availability, plus temporary role multipliers and back-to-back rest patterns, all validated against game logs.
 - **Decision log:** `scripts/decide.py` records each approve/reject, with trades needing an extra confirmation flag.
+- **Action tracking:** every alert poll and daily run compares my own ESPN moves (found by team id in the activity feed) and that day's roster slots with the open proposals. Each proposal is logged as taken (with ESPN's timestamp) or not taken once its deadline passes. After a match, proposals that conflict with it (same drop, same IR player, same lineup day) are cancelled and the agents run again.
 
 ## How it works
 
@@ -30,6 +31,7 @@ daily run (8 AM ET):
 alerts (every 5 minutes, 7 AM to 1 AM ET):
   read the activity feed → diff against saved state → post new adds, drops and trades,
   urgent news, and injury-status changes to Discord
+  → match my own moves to the open proposals → after a match, cancel conflicts and re-run
 ```
 
 ### Valuation
@@ -77,7 +79,7 @@ NBA stats aren't final until the last game of the night ends, and each player's 
 core/      league settings, scoring, ESPN client, projection, consistency, timing, schedule,
            proposals, notifications
 agents/    lineup optimizer, waiver scout, IR options, trade analyst, league watcher,
-           live alerts, news (ESPN + web), projection adjustments, orchestrator
+           live alerts, news (ESPN + web), projection adjustments, action tracker, orchestrator
 scripts/   command-line entry points and Task Scheduler wrappers
 tests/     unit tests on synthetic rosters, game logs, feeds and news
 docs/      DESIGN.md: architecture, valuation approach and design choices
@@ -127,6 +129,7 @@ python scripts/scout.py                                  # waiver and streaming 
 python scripts/trade.py --give "Player A" --get "Player B"   # evaluate a trade (no args: suggestions)
 python scripts/player_check.py "Player Name"             # game-log consistency, news, adjustments
 python scripts/decide.py <id> approve|reject [note]      # record a decision on a proposal
+python scripts/track.py --dry-run                        # which open proposals match my ESPN moves
 ```
 
 Scheduling on Windows: `scripts/run_daily.cmd` is set up as a daily 8 AM task, and `scripts/install_alerts_task.ps1` creates the 5-minute alerts task.
@@ -134,7 +137,7 @@ Scheduling on Windows: `scripts/run_daily.cmd` is set up as a daily 8 AM task, a
 ## Testing
 
 ```bash
-python -m pytest -q                       # 152 unit tests on synthetic rosters, game logs, and news
+python -m pytest -q                       # 175 unit tests on synthetic rosters, game logs, and news
 python scripts/leak_scan.py --history     # checks tracked files and every commit for secrets and private league names
 ```
 
@@ -149,9 +152,9 @@ I built this with Claude Code as an AI pair programmer. I set the requirements a
 - [x] Real-time alerts and web news
 - [x] News-driven projection adjustments (availability, role, rest)
 - [x] League settings read from ESPN, so it works for any ESPN points league
-- [ ] Action tracking: match my actual ESPN moves to proposals, to measure how often the advice was taken and how it performed
+- [x] Action tracking: match my actual ESPN moves to proposals (taken / not taken), cancel conflicts, recompute
 - [ ] More runs: one after the night's stats are final, and re-checks before each cluster of tip-off times
-- [ ] Backtest proposals against outcomes, and learn weights in place of hand-set ones
+- [ ] Measure how taken advice performed; backtest proposals against outcomes, and learn weights in place of hand-set ones
 
 ## License
 

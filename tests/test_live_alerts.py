@@ -45,7 +45,11 @@ def test_parse_topics_keeps_ids():
     topic = {"id": "T9", "date": T0.timestamp() * 1000,
              "messages": [{"id": "M1", "messageTypeId": 239, "for": 1, "targetId": 11}]}
     t = parse_topics([topic], {1: "X"}, {11: "p1"})[0]
-    assert (t.topic_id, t.msg_id, t.action) == ("T9", "M1", "DROPPED")
+    assert (t.topic_id, t.msg_id, t.action, t.team_id) == ("T9", "M1", "DROPPED", 1)
+    trade = {"id": "T10", "date": T0.timestamp() * 1000,
+             "messages": [{"id": "M2", "messageTypeId": 244, "from": 1, "to": 2, "targetId": 11}]}
+    t = parse_topics([trade], {1: "X", 2: "Y"}, {11: "p1"})[0]
+    assert (t.team_id, t.to_id, t.to) == (1, 2, "Y")   # our own moves are filtered on these ids
 
 
 def test_backoff_doubles_caps_and_warns_once():

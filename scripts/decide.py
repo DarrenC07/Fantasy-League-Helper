@@ -3,7 +3,7 @@
 Trades need their own confirmation: python scripts/decide.py <id> approve --confirm-trade
 
 Appends to reports/decisions.jsonl. Recording an approval does NOT execute anything: the user makes
-every move manually in the ESPN app; action tracking (planned) will log whether it was taken.
+every move manually in the ESPN app; action tracking (agents/action_tracker.py, scripts/track.py) logs whether it was taken.
 """
 import argparse
 import sys

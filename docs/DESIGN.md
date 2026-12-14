@@ -26,14 +26,14 @@ catch it.
                             |
                      agents/  (each returns data: Proposals or a report object)
    lineup_optimizer · waiver_scout · ir_options · trade_analyst · league_watcher
-   news_monitor · news_digest · adjustments · live_alerts
+   news_monitor · news_digest · adjustments · live_alerts · action_tracker
                             |
                 agents/orchestrator.py  (runs them in order, renders the report)
                             |
           scripts/  (command-line entry points; they only format)
      daily.py → reports/YYYY-MM-DD.md + .proposals.json → Discord
-     alerts.py (5-minute poll) → Discord
-     decide.py → reports/decisions.jsonl
+     alerts.py (5-minute poll + action tracking) → Discord
+     decide.py, track.py → reports/decisions.jsonl
 ```
 
 - **`core/`** holds the data layer and the pure models: league settings, scoring, the player view,
@@ -176,6 +176,7 @@ ESPN's own matchup ids, and falls back to a simple "ends Sunday" rule if they di
 | League watcher | Standings, the week's projected totals for every team, other teams' moves, suspicious trades | report lines only |
 | News monitor / digest | What's new and urgent for our players, the opponent and top free agents? | report section, alert lines |
 | Live alerts | Did anything happen in the league in the last few minutes? | Discord messages, ready-made proposals |
+| Action tracker | Which open proposals did the user actually make in ESPN? | decision-log lines (taken / not taken / cancelled / superseded) |
 
 The league watcher flags trades between other teams that look off: a large value gap, the same two teams
 trading again, a deadline deal, a team outside the playoff spots giving away value, a player flipped
@@ -196,6 +197,32 @@ Player news comes from ESPN, RotoWire and NBC Sports. Items are matched to playe
 de-duplicated across sources, tagged (injury, role, trade, rest), and stored as a headline and a short
 summary only. The system also watches for changes no news item reports: a player's NBA team changing in
 ESPN's data, and injury status changes such as a return date that passes while the player is still out.
+
+## Action tracking
+
+The system never writes to ESPN, so it learns what the user did by reading. Each alert poll and each
+daily run reads the league's activity feed (adds, drops, trades, and lineup/IR slot moves, which ESPN
+logs as their own message type with the from/to slot and the scoring period) and keeps only the user's
+team, matched by team id. Proposals come from the last week's proposal files plus a small state file,
+because a re-run can rewrite a day's file.
+
+- **Matching** is per kind: an add/drop needs both halves (within a few hours of each other); an IR
+  activation needs the player leaving the IR slot plus the drop or the swap; a trade needs one ESPN trade
+  item with exactly the proposed players on each side; a lineup is read from that day's roster slots
+  (anyone in a starting slot counts as starting, since who starts is what scores), timestamped by the
+  user's latest lineup move for those players. Only moves between the proposal's creation and its
+  deadline (plus a short grace, longer for waiver claims) count.
+- **Not taken**: past the deadline with no match. If the same move shows up later, the log says when.
+  "Keep on IR" is taken when the player is still on IR at the deadline.
+- **Conflicts**: after a match, open proposals that share its drop or add, involve a player who just
+  left the roster, concern the same returning IR player, or fill the same lineup day are cancelled. The
+  user's own moves that no proposal covers cancel conflicts the same way. Several proposals can be the
+  same move with different date-scoped ids: the newest is taken, the rest are cancelled as the same move.
+- **Recompute**: after a match or a cancellation, the agents run again on fresh rosters and replace the
+  day's proposals (new ids). Open proposals that run no longer makes are logged as superseded.
+
+Every line goes to the gitignored decision log next to the user's approve/reject decisions, with the
+time the move happened.
 
 ## Design choices
 
@@ -218,8 +245,7 @@ ESPN's data, and injury status changes such as a return date that passes while t
 
 ## What's next
 
-- **Action tracking**: match the user's actual ESPN moves to open proposals, log each as taken or not
-  taken, cancel proposals that conflict with a move just made, and measure how the advice performed.
+- **Advice performance**: score taken and not-taken proposals against what the players actually did.
 - **More runs**: one after the night's stats are final, and re-checks before each cluster of tip-off times.
 - **Waiver position in the scout**: the alerts read the live waiver order; the scout's claim text should too.
 - **Backtesting**: score past proposals against what happened, and learn weights that are hand-set today.

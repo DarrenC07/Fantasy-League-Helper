@@ -192,6 +192,8 @@ class Tx:
     player_id: int | None = None
     topic_id: str = ""   # ESPN activity item id (one action; a trade's messages share it)
     msg_id: str = ""     # ESPN message id: unique per row, the key the live alerts remember
+    team_id: int | None = None   # ESPN team ids: match our own moves on these, never on names
+    to_id: int | None = None
 
 
 def parse_topics(topics: list[dict], team_names: dict[int, str], player_names: dict[int, str]) -> list[Tx]:
@@ -214,7 +216,8 @@ def parse_topics(topics: list[dict], team_names: dict[int, str], player_names: d
             if team and player:
                 out.append(Tx(when, team, action, player, i,
                               to=team_names.get(m.get("to"), "") if action == "TRADED" else "", player_id=pid,
-                              topic_id=str(t.get("id") or ""), msg_id=str(m.get("id") or "")))
+                              topic_id=str(t.get("id") or ""), msg_id=str(m.get("id") or ""),
+                              team_id=m.get(key), to_id=m.get("to") if action == "TRADED" else None))
     return sorted(out, key=lambda x: x.when, reverse=True)
 
 

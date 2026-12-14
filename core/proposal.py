@@ -2,8 +2,8 @@
 
 A proposal's id is a short sha256 of the canonical JSON of {kind, move}: the same move always
 gets the same id, whatever the projections or wording say. Numbers and text can change between
-runs; the id only changes when the move itself does. Action tracking (planned) will log
-each id as taken or not taken by matching the user's own ESPN moves against it.
+runs; the id only changes when the move itself does. Action tracking
+(agents/action_tracker.py) logs each id as taken or not taken by matching the user's own ESPN moves.
 """
 import hashlib
 import json

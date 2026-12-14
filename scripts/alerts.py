@@ -4,6 +4,9 @@
   python scripts/alerts.py --once          # one poll (for a scheduler); respects hours + back-off state
   python scripts/alerts.py --once --no-notify --force   # print instead of posting, ignore the hours
 
+Each poll also runs action tracking (agents/action_tracker.py): our ESPN moves vs the open proposals. After a
+match it cancels conflicting proposals and re-runs the agents (new report + proposals), posted to Discord.
+
 Back-off state lives in cache/alerts_state.json, seen ids in cache/seen_tx.json (both gitignored).
 """
 import argparse
@@ -14,10 +17,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from agents.action_tracker import track_and_recompute  # noqa: E402
+from agents.formatting import tracking_lines  # noqa: E402
 from agents.live_alerts import POLL_SECONDS, Backoff, in_active_hours, poll  # noqa: E402
 from core.config import ConfigError, load_config  # noqa: E402
 from core.league_settings import tz_label  # noqa: E402
 from core.espn_client import ESPNAuthError, get_league, get_my_team  # noqa: E402
+from agents.orchestrator import summary_text  # noqa: E402
 from core.notify import send  # noqa: E402
 
 REFRESH_MINUTES = 60   # rebuild the League (rosters, player names) at least this often
@@ -67,6 +73,22 @@ def run_once(cfg, state: Backoff, notify: bool, force: bool, session: dict) -> N
         out(m, notify)
     if not res.messages:
         print(f"{now:%H:%M} no new league moves.")
+    track(cfg, now, notify, session, refresh)
+
+
+def track(cfg, now, notify: bool, session: dict, refresh) -> None:
+    """Action tracking after each poll: log taken / not taken; after a match, cancel conflicts and re-run."""
+    try:
+        rep, daily = track_and_recompute(session["league"], session["me"], cfg.year, now, refresh=refresh)
+    except Exception as e:  # noqa: BLE001 - tracking must never stall the alerts
+        print(f"{now:%H:%M} action tracking failed ({type(e).__name__})")
+        return
+    if not rep.entries:
+        return
+    text = "Action tracking:\n" + "\n".join(f"- {x}" for x in tracking_lines(rep, short=True))
+    if daily is not None:
+        text += "\n\nRe-run after your move (new proposals):\n" + summary_text(daily)
+    out(text, notify and bool(rep.by("taken") or rep.by("cancelled")))  # expiries: log only
 
 
 def main() -> int:

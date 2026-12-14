@@ -9,7 +9,8 @@ analyst) -> trade analyst (fair trade ideas, kind="trade" proposals).
 Files (all under reports/, gitignored):
 - YYYY-MM-DD.md               human report (re-running on the same day overwrites it; gitignored)
 - YYYY-MM-DD.proposals.json   the same proposals, machine-readable (decide.py looks ids up here; gitignored)
-- decisions.jsonl             one line per approve/reject decision (gitignored: personal data)
+- decisions.jsonl             one line per approve/reject decision, plus the action tracker's taken / not taken /
+                              cancelled / superseded lines (agents/action_tracker.py; gitignored: personal data)
 Read-only toward ESPN.
 """
 import json
@@ -39,6 +40,7 @@ class DailyReport:
     news: object = None
     adjust: object = None
     proposals: list[Proposal] = field(default_factory=list)
+    tracking: object = None          # agents/action_tracker.TrackReport from just before this run
 
 
 def run_daily(league, me, year: int, now: datetime | None = None) -> DailyReport:
@@ -127,6 +129,10 @@ def render_markdown(r: DailyReport) -> str:
     for p in r.proposals:
         lines += proposal_md(p)
 
+    if r.tracking is not None and r.tracking.entries:
+        from agents.formatting import tracking_lines
+        lines += ["## Action tracking", ""] + [f"- {x}" for x in tracking_lines(r.tracking)] + [""]
+
     if r.news is not None:
         from agents.news_digest import news_lines
         lines += ["## News", ""] + news_lines(r.news) + [""]
@@ -209,6 +215,9 @@ def summary_text(r: DailyReport) -> str:
 
     w = r.win
     out = [f"**{r.team_name}**: {r.now:%a %b %d %H:%M} {tz_label()}", w.describe(r.now)]
+    if r.tracking is not None and r.tracking.entries:
+        from agents.formatting import tracking_lines
+        out += ["Tracked:"] + [f"- {x}" for x in tracking_lines(r.tracking, short=True)]
     if r.proposals:
         out.append(f"{len(r.proposals)} proposal(s):")
         ir_groups: dict[str, list[Proposal]] = {}

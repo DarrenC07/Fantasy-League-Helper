@@ -186,3 +186,27 @@ def trade_lines(rep) -> list[str]:
                    f"{ev.me.ros_gain:+.0f} ROS{form} / {ev.me.week_gain:+.1f} this week, them "
                    f"{ev.them.ros_gain:+.0f} ROS; VOR {ev.me.vor_gets:.0f} in vs {ev.me.vor_gives:.0f} out")
     return out
+
+
+# ---------------- action tracking ----------------
+
+TRACK_ORDER = ("taken", "cancelled", "superseded", "not taken")
+
+
+def tracking_lines(rep, short: bool = False) -> list[str]:
+    """One line per tracked decision (agents/action_tracker.TrackReport), taken first."""
+    from datetime import datetime
+
+    from core.league_settings import tz_label
+    out = []
+    entries = sorted(rep.entries, key=lambda e: TRACK_ORDER.index(e["decision"]))
+    for e in entries:
+        at = f" at {datetime.fromisoformat(e['at']):%a %b %d %H:%M} {tz_label()}" if e.get("at") \
+            and e["decision"] == "taken" else ""
+        note = f" ({e['note']})" if e.get("note") and not short else ""
+        out.append(f"{e['decision'].upper()} `{e['id']}` {e['kind']}: {e.get('title') or e['move']}{at}{note}")
+    if short and len(out) > 8:
+        out = out[:8] + [f"... {len(out) - 8} more in the report"]
+    if rep.own_moves and not short:
+        out += [f"Our own move (no proposal): {m}" for m in rep.own_moves]
+    return out

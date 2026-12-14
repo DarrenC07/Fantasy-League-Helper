@@ -431,8 +431,7 @@ def poll(league, me, year: int, now: datetime, cache_dir: Path = CACHE, reports_
         league, me = refresh()                       # fresh rosters + player names, then re-read
         new, ids = split_new(fetch_transactions(league, size=50), seen)
         res.new = len(new)
-    mine = me.team_name
-    new = [t for t in new if mine not in (t.team, t.to)]
+    new = [t for t in new if me.team_id not in (t.team_id, t.to_id)]   # our own moves: action tracking
     live = _Live(league, me, year, now)
     plain = []
     for t in new:
