@@ -1,0 +1,10 @@
+# League options ESPN's API doesn't expose. Copy to league.toml (gitignored) and edit.
+# Everything else (scoring, lineup slots, trade deadline, playoff teams, acquisition limits, matchup
+# calendar) is read from ESPN on every run.
+
+# Weekly bonus: one extra league point for finishing in the top N of the week's points
+# (ESPN counts it in the W-L record). 0 = off.
+weekly_top_n_bonus = 0
+
+# Time zone for times shown in reports and messages, and for the live alerts' polling hours.
+timezone = "US/Eastern"

@@ -1,0 +1,166 @@
+# Fantasy League Helper
+
+A multi-agent decision-support system for ESPN head-to-head points fantasy basketball leagues. It reads each league's rules (scoring, lineup slots, roster limits, trade deadline, playoffs, acquisition limits) from ESPN, so it works for any ESPN points league. Every night before lineups lock, it proposes lineup, add/drop, injured-reserve (IR), and trade moves. Each proposal comes with its reasoning, its projected point impact this week and for the rest of the season, and what it gives up.
+
+It only reads from ESPN and never writes to it. The system proposes, alerts, and records decisions, and I make every move myself in the ESPN app.
+
+<!-- Screenshot to add: a morning report or a Discord alert, with other managers' names blurred, saved as docs/screenshot-report.png. -->
+
+## Why I built it
+
+My league's scoring is unusual. Missed shots (−1) and turnovers (−2) cost points, while steals and blocks are worth +4, so ESPN's default rankings don't fit it. ESPN's projections were also badly off: one player projected at 34.3 fantasy points (FP) per game was averaging 23.7 after 22 games. And ESPN's news feed missed a major trade.
+
+Each week is also worth 2 league points in my league: 1 for winning the matchup and 1 for finishing in the top 5 of 10 teams in total points. So the goal is the highest total each week, not just beating one opponent. ESPN doesn't expose that bonus in its API, so it's an option in `league.toml`.
+
+I wanted a system that values players under my league's actual rules, checks every move against recent game logs and news, and gets recommendations to me in the window between the previous night's final stats and the next day's first tip-off.
+
+## Features
+
+- **Lineup optimizer:** picks each day's starters for the league's slots from position-eligible players as an assignment problem, solved with the Hungarian algorithm (SciPy `linear_sum_assignment`). Players whose game has started keep their slot.
+- **Waiver and streaming scout:** values each add/drop by how much it changes the best possible lineup over the rest of the matchup, and by value over a replacement-level free agent at the same position. It respects the per-matchup acquisition limit, and every proposal is checked against the player's game log and recent news.
+- **IR options:** when an injured player is healthy again or close to returning, it lists the choices (activate and drop someone, swap in another injured player, or keep him on IR), each with its own impact. It also flags a healthy player left on IR, which blocks all adds when the league's IR lock is on.
+- **Trade analyst:** simulates the rest of the season day by day, with and without a trade, under the league's active roster cap. It checks fairness in both directions using value over replacement, and suggests fair trades.
+- **League watcher:** tracks standings and, when the league has a weekly top-N bonus, the race for it. It flags suspicious trades between other teams: lopsided value, repeat trading partners, deadline timing, quick flips, and trades between teams in a close matchup.
+- **Real-time alerts:** polls the league activity feed every 5 minutes and posts each new add, drop, and trade to Discord. When another team drops someone worth more than our weakest player, the alert is marked ACT NOW (free agent) or CLAIM EARLY (on waivers) and comes with a ready-made proposal.
+- **News pipeline:** merges and de-duplicates player news from ESPN, RotoWire, and NBC Sports, flags urgent items (injuries, role changes, trades), and detects team changes and injury-status changes, such as a pushed-back return date, even when there is no news item.
+- **Projection adjustments:** scales rest-of-season value by each player's likely availability, plus temporary role multipliers and back-to-back rest patterns, all validated against game logs.
+- **Decision log:** `scripts/decide.py` records each approve/reject, with trades needing an extra confirmation flag.
+
+## How it works
+
+```
+daily run (8 AM ET):
+  refresh web news → compute the decision window → apply projection adjustments
+  → optimize the lineup → scout waivers → list IR options → project the week for every team
+  → build the news digest → watch the league → value and suggest trades
+  → write the report → post the summary and the full report to Discord
+
+alerts (every 5 minutes, 7 AM to 1 AM ET):
+  read the activity feed → diff against saved state → post new adds, drops and trades,
+  urgent news, and injury-status changes to Discord
+```
+
+### Valuation
+
+- **League settings:** scoring, slots, roster cap, IR slots, trade deadline and review rules, playoff teams, acquisition limits and the matchup calendar are read from ESPN once per run (`core/league_settings.py`). Your team is found from your ESPN login.
+- **Scoring:** fantasy points come from the league's scoring table applied to each box score. Players are judged on game-by-game FP and consistency (floor, bust rate, coefficient of variation), not on points per game.
+- **Projection:** blends season form with last-15-game form (60/40), and uses ESPN's preseason projection as a prior that fades as games are played: `w = 5 / (5 + games played)`.
+- **Marginal value:** a move is worth the change in the best possible lineup's FP over the remaining days, after slot limits, not a player's raw total.
+- **Replacement level:** the best available free agent at the same position. Rest-of-season value is measured above that level.
+- **Availability:** the share of remaining games a player is likely to play, blending this season's rate with last season's as a prior, with a floor. It discounts only a player's margin over replacement, since a bench player fills the slot on nights he sits.
+
+### Timing
+
+NBA stats aren't final until the last game of the night ends, and each player's lineup slot locks at his own tip-off. Every agent starts from one function, `decision_window()`, which gives the last day with final stats, the day being decided, and the deadline (that day's first tip-off). Every proposal states that deadline.
+
+### Design choices
+
+- **Agents return data, and the scripts only format it**, so the daily report, the command-line tools, and the alerts share one code path.
+- **Every agent values players through one shared function**, so a model change reaches all of them at once.
+- **State files start with a quiet first run and then report only changes**, so a restart never floods Discord with old events.
+- **A proposal's id is a hash of the move itself**, so the same move gets the same id whichever agent proposes it. Ids include the target day, so an old approval can't match a later move.
+- **Secrets stay out of output and history:** ESPN cookies and the Discord webhook live only in `.env`, are never printed, and a scanner checks every commit for them.
+
+## Results
+
+- Runs unattended on a schedule: morning reports and real-time alerts on Discord.
+- Caught a trade that ESPN's news feed missed, by comparing each player's team against a saved snapshot and the RotoWire and NBC feeds.
+- Flagged a one-day player loan between two teams that were playing each other in a matchup projected within 1%.
+- Found rest patterns on the second night of back-to-backs that cut two players' rest-of-season value by 37–39%.
+- A live check caught a modeling flaw before it reached a recommendation: the first availability model proposed dropping a 34.7 FP/G starter and inflated trade gains about 7x. The fix, discounting only the margin over replacement, is now covered by tests.
+
+## Tech stack
+
+| Area | Tools |
+| --- | --- |
+| Language | Python 3.12 |
+| Data | `espn-api` plus raw ESPN endpoints; RotoWire and NBC Sports news pages and feeds |
+| Modeling | SciPy (Hungarian algorithm), custom projection, availability, and valuation models |
+| Delivery | Discord webhooks, Windows Task Scheduler |
+| Testing | pytest (152 unit tests) |
+
+## Project structure
+
+```
+core/      league settings, scoring, ESPN client, projection, consistency, timing, schedule,
+           proposals, notifications
+agents/    lineup optimizer, waiver scout, IR options, trade analyst, league watcher,
+           live alerts, news (ESPN + web), projection adjustments, orchestrator
+scripts/   command-line entry points and Task Scheduler wrappers
+tests/     unit tests on synthetic rosters, game logs, feeds and news
+docs/      DESIGN.md: architecture, valuation approach and design choices
+```
+
+## Getting started
+
+Requires Python 3.12 and a points league you belong to on ESPN.
+
+```bash
+git clone https://github.com/DarrenC07/Fantasy-League-Helper.git
+cd Fantasy-League-Helper
+python -m venv .venv
+.venv/Scripts/activate          # macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env            # then fill in the values below
+cp league.example.toml league.toml   # optional: league options ESPN doesn't expose
+python scripts/daily.py
+```
+
+`.env` settings:
+
+| Key | Meaning |
+| --- | --- |
+| `ESPN_LEAGUE_ID` | Your league's id (from the league URL) |
+| `ESPN_YEAR` | Season year, e.g. `2027` for 2026–27 |
+| `ESPN_S2`, `ESPN_SWID` | ESPN login cookies, needed for private leagues |
+| `ESPN_TEAM_ID` | Optional. Your team is found from your ESPN login (SWID); set this only to pick another team you co-manage |
+| `DISCORD_WEBHOOK_URL` | Optional. Without it, Discord posts are skipped |
+
+The cookies and webhook URL are kept only in `.env`, which is gitignored.
+
+`league.toml` (optional, gitignored) holds what ESPN's API doesn't expose:
+
+| Key | Meaning |
+| --- | --- |
+| `weekly_top_n_bonus` | Extra league point for finishing in the top N of the week's points. `0` (default) = off |
+| `timezone` | Time zone for report times and the alerts' polling hours. Default `US/Eastern` |
+
+## Usage
+
+```bash
+python scripts/daily.py                                  # full daily report → reports/YYYY-MM-DD.md
+python scripts/alerts.py --once                          # one alert poll (loops without --once)
+python scripts/lineup.py                                 # lineup optimizer report
+python scripts/scout.py                                  # waiver and streaming report
+python scripts/trade.py --give "Player A" --get "Player B"   # evaluate a trade (no args: suggestions)
+python scripts/player_check.py "Player Name"             # game-log consistency, news, adjustments
+python scripts/decide.py <id> approve|reject [note]      # record a decision on a proposal
+```
+
+Scheduling on Windows: `scripts/run_daily.cmd` is set up as a daily 8 AM task, and `scripts/install_alerts_task.ps1` creates the 5-minute alerts task.
+
+## Testing
+
+```bash
+python -m pytest -q                       # 152 unit tests on synthetic rosters, game logs, and news
+python scripts/leak_scan.py --history     # checks tracked files and every commit for secrets and private league names
+```
+
+## How I built it
+
+I built this with Claude Code as an AI pair programmer. I set the requirements and the league's rules, designed the valuation approach, and reviewed each step before it was pushed. Work followed a numbered roadmap, and each step ended with tests, a secret scan, a push, and a live check against real league data. [docs/DESIGN.md](docs/DESIGN.md) describes the architecture, the valuation approach and the design choices.
+
+## Roadmap
+
+- [x] Orchestrator, proposals, decision log, Discord notifications
+- [x] IR options, league watcher, trade analyst
+- [x] Real-time alerts and web news
+- [x] News-driven projection adjustments (availability, role, rest)
+- [x] League settings read from ESPN, so it works for any ESPN points league
+- [ ] Action tracking: match my actual ESPN moves to proposals, to measure how often the advice was taken and how it performed
+- [ ] More runs: one after the night's stats are final, and re-checks before each cluster of tip-off times
+- [ ] Backtest proposals against outcomes, and learn weights in place of hand-set ones
+
+## License
+
+All rights reserved. The code is shared for viewing; please ask before reusing it.

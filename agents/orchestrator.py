@@ -1,0 +1,324 @@
+"""Orchestrator: runs the agents in order, writes the dated report, records decisions.
+
+Order: web news refresh (RotoWire + NBC, agents/web_news.py) -> timing -> projection adjustments (availability,
+role, rest: agents/adjustments.py, every ROS number below uses them) -> lineup -> scout (with game-log
++ news checks) -> IR options -> week projection -> news digest (ours / opponent / top FAs, team changes)
+-> trade valuation contexts -> league watcher (report lines only, no proposals; trades valued by the
+analyst) -> trade analyst (fair trade ideas, kind="trade" proposals).
+
+Files (all under reports/, gitignored):
+- YYYY-MM-DD.md               human report (re-running on the same day overwrites it; gitignored)
+- YYYY-MM-DD.proposals.json   the same proposals, machine-readable (decide.py looks ids up here; gitignored)
+- decisions.jsonl             one line per approve/reject decision (gitignored: personal data)
+Read-only toward ESPN.
+"""
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from core.config import ROOT
+from core.league_settings import current, tz_label
+from core.proposal import Proposal
+
+REPORTS = ROOT / "reports"
+LOOKBACK_REPORTS = 7  # decide.py searches proposal files from this many most recent days
+
+
+@dataclass
+class DailyReport:
+    now: datetime
+    team_name: str
+    win: object
+    plan: object
+    week: object
+    scout: object
+    ir: object = None
+    watch: object = None
+    trades: object = None
+    news: object = None
+    adjust: object = None
+    proposals: list[Proposal] = field(default_factory=list)
+
+
+def run_daily(league, me, year: int, now: datetime | None = None) -> DailyReport:
+    from agents.ir_options import run_ir
+    from agents.league_watcher import run_watch, week_projection
+    from agents.lineup_optimizer import plan_lineup
+    from agents.trade_analyst import assess_completed, league_contexts, run_trades
+    from agents.waiver_scout import run_scout
+    from core.timing import decision_window
+
+    from agents import web_news
+    from agents.news_digest import pool_teams, run_news, save_watch, top_free_agents
+
+    now = now or datetime.now()
+    web_news.activate(now)   # RotoWire + NBC: every news check below (scout, IR, trades) merges them
+    win = decision_window(league, now)
+    from agents import adjustments
+    from agents.news_digest import opponent
+    from agents.waiver_scout import fetch_pool
+    raw_pool = fetch_pool(league)
+    try:
+        opp_team = opponent(league, me)
+        news_ids = [p.playerId for t in (me, opp_team) if t is not None for p in t.roster]
+        adjust = adjustments.activate(league, win, now, raw_pool, news_ids=news_ids)
+    except Exception as e:  # noqa: BLE001 - adjustments must never sink the morning report
+        adjustments.deactivate()
+        adjust = None
+        print(f"projection adjustments failed ({type(e).__name__}: {e})")
+    plan = plan_lineup(league, me, year, win, now)
+    scout = run_scout(league, me, year, win, now, raw_pool)
+    ir = run_ir(league, me, year, win, now, scout)
+    week = week_projection(league, me, year, win, now)
+    from agents.live_alerts import save_week_totals
+    save_week_totals(week, now)  # the live alerts' "before" for a trade's top-5 effect
+    fas = top_free_agents(scout)
+    save_watch(week.matchup, week.opp, fas, now)   # the alert poll's opponent + FA list
+    try:
+        news = run_news(league, me, week.opp, fas, now, "report", extra_teams=pool_teams(scout.pool),
+                        espn_info=adjust.espn_info if adjust is not None else None)
+    except Exception as e:  # noqa: BLE001 - news must never sink the morning report
+        news = None
+        print(f"news digest failed ({type(e).__name__}: {e})")
+    ctxs = league_contexts(league, year, win, now, scout.pool) if current().before_deadline(now) else None
+    watch = run_watch(league, me, year, now, week,
+                      assess=(lambda tr: assess_completed(ctxs[0], tr)) if ctxs else None)
+    trades = run_trades(league, me, year, win, now, standings=watch.standings, contexts=ctxs)
+    proposals = ([p for p in [plan.proposal(win.closes_at)] if p] + list(ir.proposals) + list(scout.proposals)
+                 + list(trades.proposals))
+    return DailyReport(now, me.team_name, win, plan, week, scout, ir, watch, trades, news, adjust, proposals)
+
+
+# ---------------- rendering ----------------
+
+def _fmt_num(x, spec):
+    return "-" if x is None else format(x, spec)
+
+
+def proposal_md(p: Proposal) -> list[str]:
+    out = [f"### `{p.id}` · {p.kind} · {p.title}", ""]
+    if p.how:
+        out.append(f"- **How:** {p.how}")
+    out += [f"- **Why:** {p.why}",
+            f"- **This week:** {_fmt_num(p.week_fp, '+.1f')} FP · **Rest of season:** {_fmt_num(p.ros_fp, '+.0f')} FP",
+            f"- **We give up:** {p.give_up}",
+            f"- **Deadline:** {p.closes_at:%a %b %d %H:%M} {tz_label()}" if p.closes_at else "- **Deadline:** -"]
+    if p.checks:
+        out.append("- **Checks:**")
+        out += [f"  - {c}" for c in p.checks]
+    out += [f"- **Decide:** `python scripts/decide.py {p.id} approve` or `... {p.id} reject \"note\"`", ""]
+    return out
+
+
+def render_markdown(r: DailyReport) -> str:
+    from agents.formatting import (TABLE_NOTE, league_lines, lineup_lines, recommendation,
+                                   scout_summary_lines, scout_table, top_streams_lines, trade_lines,
+                                   week_lines)
+
+    w = r.win
+    lines = [f"# {r.team_name}: daily report {r.now:%a %b %d %Y, %H:%M} {tz_label()}", "",
+             f"**{w.describe(r.now)}**", "",
+             f"Stats final through period {w.stats_final_through}"
+             + ("." if w.phase == "stats_final" else " (tonight's numbers are partial: don't judge players on them yet)."),
+             "", f"## Proposals ({len(r.proposals)})", ""]
+    if not r.proposals:
+        lines += ["No moves proposed.", ""]
+    for p in r.proposals:
+        lines += proposal_md(p)
+
+    if r.news is not None:
+        from agents.news_digest import news_lines
+        lines += ["## News", ""] + news_lines(r.news) + [""]
+
+    if r.adjust is not None:
+        from agents.adjustments import report_lines
+        lines += ["## Projection adjustments", ""] + report_lines(r.adjust, adjust_focus(r)) + [""]
+
+    lines += ["## Lineup", ""]
+    for line in lineup_lines(r.plan, tablefmt="github"):
+        lines += [line, ""]
+
+    lines += ["## Waiver / streaming scout", ""]
+    lines += [f"- {x}" for x in scout_summary_lines(r.scout)] + [""]
+    if r.scout.shown:
+        lines += [scout_table(r.scout, tablefmt="github"), "", TABLE_NOTE.replace("\n", " "), ""]
+    rec = recommendation(r.scout)
+    if rec:
+        lines += [f"**{rec}**", ""]
+    st = top_streams_lines(r.scout, r.week)
+    if st:
+        lines += ["### Top streaming options", ""] + [f"- {x}" for x in st] + [""]
+
+    if r.ir and r.ir.entries:
+        lines += ["## IR options", "", "Auto-reactivate is OFF; each return needs an active-roster spot "
+                  "(a drop or a swap with an OUT player). Each option has its own id: approve at most one per player. "
+                  "This week = vs leaving him on IR (a possible return counts at 75%). ROS = what the drop is worth "
+                  "over replacement after this matchup: his raw FP minus the best free agent at a compatible "
+                  "position (he comes back either way, so who we lose is the only rest-of-season difference).", ""]
+        lines += [f"- {w}" for w in r.ir.warnings]
+        for e in r.ir.entries:
+            when = (f"return {e.return_day:%a %b %d}" if e.return_day else "no return date") + (
+                f", first game back {e.first_tip:%a %H:%M}" if e.first_tip and e.options else "")
+            lines.append(f"- **{e.name}** ({e.status}, {when}): {e.news}")
+            for o in e.options:
+                if o.action == "keep":
+                    lines.append("  - keep on IR: 0 this week (allowed while he is OUT)")
+                else:
+                    verb = "drop" if o.action == "activate_drop" else "move to IR"
+                    rl = f" (repl. {o.repl_name})" if o.repl_name else ""
+                    lines.append(f"  - activate, {verb} {o.other.name}: {o.week_gain:+.1f} this week, "
+                                 f"{o.ros_delta:+.0f} ROS{rl}")
+        lines += ["- Drop candidates (lowest expected FP/G active): "
+                  + ", ".join(f"{a.name} {a.fp:.1f}" for a in r.scout.lowest_active), ""]
+
+    wl = week_lines(r.week, tablefmt="github")
+    lines += [f"## {wl[0]}", ""] + wl[1:] + [""]
+    if r.trades is not None:
+        lines += ["## Trade ideas", ""] + [f"- {x}" for x in trade_lines(r.trades)] + [""]
+    if r.watch:
+        lines += ["## League", ""] + league_lines(r.watch, tablefmt="github") + [""]
+    lines += ["---", "No changes were made. Nothing executes without your explicit approval."]
+    return "\n".join(lines) + "\n"
+
+
+def adjust_focus(r: DailyReport) -> dict[str, str]:
+    """name -> ours / opp / proposal / fa: the players listed in full in the adjustments section."""
+    from agents.news_digest import top_free_agents
+    out = {}
+    for _, name in top_free_agents(r.scout):
+        out[name] = "fa"
+    for p in r.proposals:
+        m = p.move
+        for k in ("add", "drop", "activate", "to_ir", "player"):
+            if isinstance(m.get(k), str):
+                out[m[k]] = "proposal"
+        for k in ("give", "get"):
+            for n in m.get(k) or []:
+                out[n] = "proposal"
+    wk = r.week
+    for label, team in (("opp", getattr(wk, "opp", None)), ("ours", getattr(wk, "me", None))):
+        for p in getattr(team, "roster", []) or []:
+            out[p.name] = label
+    return out
+
+
+def summary_text(r: DailyReport) -> str:
+    """Short Discord summary: window, counts, proposal one-liners with ids."""
+    from agents.formatting import top_streams_lines
+
+    w = r.win
+    out = [f"**{r.team_name}**: {r.now:%a %b %d %H:%M} {tz_label()}", w.describe(r.now)]
+    if r.proposals:
+        out.append(f"{len(r.proposals)} proposal(s):")
+        ir_groups: dict[str, list[Proposal]] = {}
+        for p in r.proposals:
+            if p.kind == "ir":
+                ir_groups.setdefault(p.move.get("activate") or p.move.get("player"), []).append(p)
+                continue
+            dl = f" (by {p.closes_at:%a %H:%M})" if p.closes_at else ""
+            ros = f", {_fmt_num(p.ros_fp, '+.0f')} ROS" if p.kind == "trade" else ""
+            out.append(f"- `{p.id}` {p.title}: {_fmt_num(p.week_fp, '+.1f')} this week{ros}{dl}")
+        for name, ps in ir_groups.items():  # one line per IR player: best option + keep, rest in the report
+            acts = [p for p in ps if p.move.get("action") != "keep"]
+            keep = next((p for p in ps if p.move.get("action") == "keep"), None)
+            parts = []
+            if acts:
+                b = acts[0]
+                parts.append(f"best `{b.id}` drop {b.move.get('drop') or b.move.get('to_ir')} "
+                             f"{_fmt_num(b.week_fp, '+.1f')} wk / {_fmt_num(b.ros_fp, '+.0f')} ROS")
+            if keep:
+                parts.append(f"keep `{keep.id}`")
+            more = len(acts) - 1
+            dl = f" (by {ps[0].closes_at:%a %H:%M})" if ps[0].closes_at else ""
+            out.append(f"- IR {name}: " + "; ".join(parts) + (f"; {more} more in report" if more > 0 else "") + dl)
+    else:
+        out.append("No moves proposed.")
+    if r.ir:
+        out += [w for w in r.ir.warnings if w.startswith("!!")]
+    rec_hold = not r.scout.worth and r.scout.used < r.scout.limit
+    if rec_hold:
+        out.append(f"Scout: hold acquisitions ({r.scout.used}/{r.scout.limit} used).")
+    st = top_streams_lines(r.scout, r.week, short=True)
+    if st:
+        out += ["Top streams:"] + [f"- {x}" for x in st]
+    wk = r.week
+    if wk.opp:
+        race = (f"; top-{current().top_n_bonus} race #{wk.my_rank} ({wk.cutoff_gap:+.0f})"
+                if wk.cutoff_gap is not None else "")
+        out.append(f"Matchup vs {wk.opp.team_name}: {wk.total(wk.me):.0f}-{wk.total(wk.opp):.0f}{race}.")
+    if r.news is not None:
+        from agents.news_digest import summary_line
+        nl = summary_line(r.news)
+        if nl:
+            out.append(nl)
+    if r.watch and r.watch.flagged:  # one line, only when something is flagged
+        f = r.watch.flagged
+        first = f[0] if len(f[0]) <= 220 else f[0][:217] + "..."
+        out.append(f"League watch: {len(f)} flag(s). {first}" + (" (more in report)" if len(f) > 1 else ""))
+    out.append(f"Report: reports/{r.now:%Y-%m-%d}.md")
+    return "\n".join(out)
+
+
+# ---------------- files ----------------
+
+def write_report(r: DailyReport, reports_dir: Path = REPORTS) -> Path:
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    md = reports_dir / f"{r.now:%Y-%m-%d}.md"
+    md.write_text(render_markdown(r), encoding="utf-8")
+    side = reports_dir / f"{r.now:%Y-%m-%d}.proposals.json"
+    side.write_text(json.dumps({"generated": r.now.isoformat(), "proposals": [p.to_dict() for p in r.proposals]},
+                               indent=2, default=str), encoding="utf-8")
+    return md
+
+
+class UnknownProposal(LookupError):
+    pass
+
+
+def find_proposal(pid: str, reports_dir: Path = REPORTS, lookback: int = LOOKBACK_REPORTS) -> Proposal:
+    """Most recent proposal with this id across the proposal files of the last `lookback` days.
+
+    A day can have two files: YYYY-MM-DD.proposals.json (daily run, rewritten each run) and
+    YYYY-MM-DD.alerts.proposals.json (live alerts, merged by id, see agents/live_alerts.py).
+    """
+    files = sorted(reports_dir.glob("*.proposals.json"), reverse=True)
+    days = sorted({f.name[:10] for f in files}, reverse=True)[:lookback]
+    files = [f for f in files if f.name[:10] in days]
+    for f in files:
+        for d in json.loads(f.read_text(encoding="utf-8")).get("proposals", []):
+            if d.get("id") == pid:
+                p = Proposal.from_dict(d)
+                if p.id != pid:  # file edited by hand: contents no longer match the id
+                    raise UnknownProposal(f"Proposal {pid} in {f.name} does not match its contents.")
+                return p
+    raise UnknownProposal(f"No proposal {pid!r} in the last {len(files)} report(s). Run scripts/daily.py first.")
+
+
+class TradeNeedsConfirm(ValueError):
+    """Approving a trade needs its own explicit confirmation (decide.py --confirm-trade)."""
+
+
+def record_decision(pid: str, decision: str, note: str = "", reports_dir: Path = REPORTS,
+                    now: datetime | None = None, confirm_trade: bool = False) -> dict:
+    if decision not in ("approve", "reject"):
+        raise ValueError("decision must be 'approve' or 'reject'")
+    p = find_proposal(pid, reports_dir)  # raises before anything is written
+    if p.kind == "trade" and decision == "approve" and not confirm_trade:
+        raise TradeNeedsConfirm(f"{p.title}. Trades process immediately in this league. To approve, re-run with "
+                                f"--confirm-trade.")
+    entry = {"timestamp": (now or datetime.now()).isoformat(timespec="seconds"), "id": pid, "kind": p.kind,
+             "move": p.move, "decision": decision, "note": note,
+             "closes_at": p.closes_at.isoformat() if p.closes_at else None}
+    if p.kind == "trade" and decision == "approve":
+        entry["trade_confirmed"] = True
+    with (reports_dir / "decisions.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, sort_keys=True) + "\n")
+    return entry
+
+
+def read_decisions(reports_dir: Path = REPORTS) -> list[dict]:
+    f = reports_dir / "decisions.jsonl"
+    if not f.exists():
+        return []
+    return [json.loads(line) for line in f.read_text(encoding="utf-8").splitlines() if line.strip()]

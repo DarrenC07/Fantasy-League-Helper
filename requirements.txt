@@ -1,0 +1,6 @@
+espn-api>=1.0.1
+python-dotenv
+tabulate
+pytest
+scipy
+tzdata

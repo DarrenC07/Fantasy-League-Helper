@@ -1,0 +1,137 @@
+import sys
+from datetime import date, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from agents.ir_options import options_for, parse_return_date  # noqa: E402
+from agents.waiver_scout import Asset, add_drop_move, stamp  # noqa: E402
+from core.proposal import proposal_id  # noqa: E402
+
+PAST = datetime(2026, 12, 1)
+TIP = datetime(2026, 12, 10, 19)
+UT = {"PG", "SG", "SF", "PF", "C", "G", "F", "UT"}
+MON = date(2026, 12, 7)
+
+
+def a(name, fp, periods, slot="BE", available_from=0):
+    return Asset(name, UT, fp, {p: TIP for p in periods}, slot, available_from)
+
+
+# ---------------- return-date parsing (live wording from ESPN's feed) ----------------
+
+def test_parses_month_day():
+    text = ("Mobley hasn't played since Nov. 11 due to a left great toe sprain, though he's making progress "
+            "and could return to game action as soon as Dec. 10 against the Heat.")
+    assert parse_return_date(text, date(2026, 11, 30)) == date(2026, 12, 10)
+
+
+def test_parses_weekday_next_chance():
+    text = ("As expected, Barrett will miss an eighth consecutive game. "
+            "His next chance to suit up will come Thursday against the Bucks.")
+    assert parse_return_date(text, MON) == date(2026, 12, 10)
+
+
+def test_ignores_sentences_without_return_cue():
+    text = "Murray (reconditioning) won't play in Sunday's game against the Rockets."
+    assert parse_return_date(text, date(2026, 12, 6)) is None
+
+
+def test_past_dates_ignored_and_earliest_future_wins():
+    text = "He hasn't played since Nov. 11 but could return as soon as Friday or Dec. 14."
+    assert parse_return_date(text, MON) == date(2026, 12, 11)
+
+
+def test_january_date_written_in_december_is_next_year():
+    assert parse_return_date("He is targeting Jan. 3 for his return.", MON) == date(2027, 1, 3)
+
+
+# ---------------- option valuation ----------------
+
+def roster12():
+    # 12 active players all on Thu (52); only 3 on Sat (54).
+    return [a(f"r{i}", 30 - i, [52, 54] if i < 3 else [52]) for i in range(12)]
+
+
+def test_activate_drop_values_each_drop_and_keep_is_last():
+    active = roster12()
+    ret = a("mobley", 40 * 0.75, [52, 54, 60, 61], available_from=52)
+    drops = [active[-1], active[-2]]
+    opts = options_for(ret, 40.0, active, drops, [], [52, 54], {52: PAST, 54: PAST}, 56, healthy=False)
+    assert [o.action for o in opts] == ["activate_drop", "activate_drop", "keep"]
+    by_drop = {o.other.name: o for o in opts if o.other}
+    # Thu: slots full, he displaces the 10th starter (r9 = 21). Sat: open slot, full 30.
+    # The drop (r11 / r10) never started, so it costs nothing this week.
+    assert by_drop["r11"].week_gain == (30 - 21) + 30
+    assert by_drop["r11"].ros_delta == 0  # the drop has no games after the matchup: losing him costs nothing
+    assert opts[-1].week_gain == 0
+
+
+def test_healthy_ir_player_has_no_keep_option():
+    active = roster12()
+    ret = a("barrett", 34, [52], available_from=52)
+    opts = options_for(ret, 34.0, active, [active[-1]], [], [52], {52: PAST}, 56, healthy=True)
+    assert "keep" not in [o.action for o in opts]
+
+
+def test_swap_with_out_player_costs_no_ros():
+    active = roster12()
+    hurt = a("hurt", 0.0, [52, 60, 61])  # OUT: expected 0 now
+    active[-1] = hurt
+    ret = a("mobley", 30, [52, 60], available_from=52)
+    opts = options_for(ret, 40.0, active, [], [hurt], [52], {52: PAST}, 56, healthy=False)
+    swap = next(o for o in opts if o.action == "activate_swap")
+    assert swap.other is hurt and swap.ros_delta == 0  # nobody lost for good
+    assert swap.week_gain == 30 - 21
+
+
+def test_return_after_matchup_adds_nothing_this_week():
+    active = roster12()
+    ret = a("late", 30, [52, 60], available_from=60)
+    opts = options_for(ret, 40.0, active, [active[-1]], [], [52, 54], {52: PAST, 54: PAST}, 56, healthy=False)
+    assert opts[0].week_gain == 0
+
+
+# ---------------- date-scoped ids ----------------
+
+def test_add_drop_id_changes_with_the_decision_day():
+    fa = Asset("FA", UT, 25, {}, player_id=1)
+    tue = SimpleNamespace(target_period=50)
+    wed = SimpleNamespace(target_period=51)
+    m_tue = add_drop_move(fa, "Suggs", 2, False, tue, TIP)
+    m_wed = add_drop_move(fa, "Suggs", 2, False, wed, TIP)
+    assert m_tue["period"] == 50 and m_tue["closes_at"] == "2026-12-10T19:00"
+    assert proposal_id("add_drop", m_tue) != proposal_id("add_drop", m_wed)
+    assert proposal_id("add_drop", m_tue) == proposal_id("add_drop", add_drop_move(fa, "Suggs", 2, False, tue, TIP))
+
+
+def test_ir_id_changes_with_deadline():
+    win = SimpleNamespace(target_period=50)
+    base = {"action": "activate_drop", "activate": "Mobley", "drop": "Suggs"}
+    assert proposal_id("ir", stamp(base, win, TIP)) != proposal_id("ir", stamp(base, win, datetime(2026, 12, 12, 19)))
+
+
+def test_ros_is_the_drops_permanent_loss():
+    active = roster12()
+    keeper = a("keeper", 20, [52, 60, 61, 62])   # 3 games after the matchup
+    active[-1] = keeper
+    ret = a("mobley", 30, [52], available_from=52)
+    opts = options_for(ret, 40.0, active, [keeper, active[-2]], [], [52], {52: PAST}, 56, healthy=False)
+    by_drop = {o.other.name: o for o in opts if o.other}
+    assert by_drop["keeper"].ros_delta == -60
+    assert opts[0].other is active[-2]  # same week gain, cheaper drop ranks first
+
+
+def test_ir_drop_cost_measured_against_replacement():
+    from agents.waiver_scout import Replacement
+    active = roster12()
+    keeper = a("keeper", 20, [52, 60, 61, 62])        # 60 raw ROS
+    active[-1] = keeper
+    wire = a("wire_guy", 15, [60, 61, 62])            # 45 raw ROS, free agent
+    wire.status = "FREEAGENT"
+    r = Replacement.from_pool([wire], 56, min_gp=0)
+    ret = a("mobley", 30, [52], available_from=52)
+    opts = options_for(ret, 40.0, active, [keeper], [], [52], {52: PAST}, 56, healthy=False, repl=r)
+    o = opts[0]
+    assert o.ros_delta == -(60 - 45) and o.repl_name == "wire_guy"
