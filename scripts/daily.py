@@ -1,7 +1,8 @@
 """Daily run: action tracking -> all agents -> reports/YYYY-MM-DD.md (+ .proposals.json) -> Discord summary.
 
 Tracking first (agents/action_tracker.py): our ESPN moves vs the open proposals, logged to reports/decisions.jsonl.
-This run is then the recompute after any match. Read-only toward ESPN.
+This run is then the recompute after any match. Read-only toward ESPN. The game-night runs (scripts/game_night.py)
+use the same flow (`orchestrator.run_tracked`).
 """
 import argparse
 import sys
@@ -10,11 +11,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agents.action_tracker import finish_recompute, run_tracking  # noqa: E402
-from agents.orchestrator import run_daily, summary_text, write_report  # noqa: E402
+from agents.orchestrator import run_tracked, summary_text, write_report  # noqa: E402
 from core.config import ConfigError, load_config  # noqa: E402
 from core.espn_client import ESPNAuthError, get_league, get_my_team  # noqa: E402
 from core.notify import send  # noqa: E402
+from core.run_schedule import record_full_run  # noqa: E402
 
 
 def main() -> int:
@@ -31,16 +32,9 @@ def main() -> int:
         return 1
 
     now = datetime.now()
-    try:
-        tracking = run_tracking(league, me, now)
-    except Exception as e:  # noqa: BLE001 - tracking must never sink the morning report
-        tracking = None
-        print(f"action tracking failed ({type(e).__name__}: {e})")
-    report = run_daily(league, me, cfg.year, now)
-    report.tracking = tracking
-    if tracking is not None and tracking.recompute:
-        finish_recompute(tracking, report.proposals, now)
+    report = run_tracked(league, me, cfg.year, now)
     path = write_report(report)
+    record_full_run(now)
     print(summary_text(report))
     print(f"\nWrote {path}")
     if not args.no_notify:

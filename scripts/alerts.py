@@ -27,6 +27,9 @@ from agents.orchestrator import summary_text  # noqa: E402
 from core.notify import send  # noqa: E402
 
 REFRESH_MINUTES = 60   # rebuild the League (rosters, player names) at least this often
+TASK_LIMIT_S = 600     # the scheduled task's time limit (scripts/install_alerts_task.ps1: 10 min)
+RECOMPUTE_RESERVE_S = 300   # start a re-run after a match only with this much of the limit left (live: see roadmap)
+STARTED = time.monotonic()
 
 
 def out(text: str, notify: bool) -> None:
@@ -78,11 +81,20 @@ def run_once(cfg, state: Backoff, notify: bool, force: bool, session: dict) -> N
 
 def track(cfg, now, notify: bool, session: dict, refresh) -> None:
     """Action tracking after each poll: log taken / not taken; after a match, cancel conflicts and re-run."""
+    def can_recompute() -> bool:
+        return time.monotonic() - STARTED < TASK_LIMIT_S - RECOMPUTE_RESERVE_S
+
     try:
-        rep, daily = track_and_recompute(session["league"], session["me"], cfg.year, now, refresh=refresh)
+        rep, daily = track_and_recompute(session["league"], session["me"], cfg.year, now, refresh=refresh,
+                                         can_recompute=can_recompute)
     except Exception as e:  # noqa: BLE001 - tracking must never stall the alerts
         print(f"{now:%H:%M} action tracking failed ({type(e).__name__})")
         return
+    if rep.recompute_s is not None:
+        print(f"{now:%H:%M} re-run after a tracked move took {rep.recompute_s:.0f}s "
+              f"(poll total {time.monotonic() - STARTED:.0f}s of {TASK_LIMIT_S}s)")
+    if rep.deferred:
+        print(f"{now:%H:%M} re-run deferred to the next full run (no time left in this task run)")
     if not rep.entries:
         return
     text = "Action tracking:\n" + "\n".join(f"- {x}" for x in tracking_lines(rep, short=True))

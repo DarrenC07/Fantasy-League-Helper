@@ -374,3 +374,45 @@ def test_track_and_recompute_reruns_only_after_a_match(tmp_path, monkeypatch):
                                                     when, lambda: refreshed.append(1) or (quiet, Me()), reports, cache)
     assert runs == [when] and refreshed == [1] and daily.tracking is rep
     assert decisions(rep) == {a.id: "taken", other.id: "superseded"}
+
+
+def test_recompute_without_time_left_is_deferred_to_the_next_full_run(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from agents import action_tracker, orchestrator
+    from core.run_schedule import RunState
+    reports, cache = tmp_path / "reports", tmp_path / "cache"
+    reports.mkdir()
+    a, other = add_drop(1, 2), add_drop(5, 6)
+    write_props(reports, "2026-12-12", T0, [a, other])
+    runs = []
+    fresh = add_drop(4, 6)
+    monkeypatch.setattr(orchestrator, "run_daily", lambda lg, me, year, now: runs.append(now) or NS(proposals=[fresh]))
+    monkeypatch.setattr(orchestrator, "write_report", lambda r, d: None)
+    when = T0 + timedelta(hours=2)
+    rep, daily = action_tracker.track_and_recompute(FakeLeague([topic(when, fa_add(1), drop(2))]), Me(), 2027, when,
+                                                    None, reports, cache, can_recompute=lambda: False)
+    assert daily is None and runs == [] and rep.deferred and rep.recompute_s is None
+    assert decisions(rep) == {a.id: "taken"} and RunState.load(cache).recompute_pending
+    # The next full run (game-night due check, or the morning report) tracks nothing new but still recomputes.
+    later = when + timedelta(minutes=5)
+    r = orchestrator.run_tracked(FakeLeague([topic(when, fa_add(1), drop(2))]), Me(), 2027, later, reports, cache)
+    assert runs == [later] and decisions(r.tracking) == {other.id: "superseded"}
+
+
+def test_timed_recompute_records_a_full_run(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from agents import action_tracker, orchestrator
+    from core.run_schedule import RunState
+    reports, cache = tmp_path / "reports", tmp_path / "cache"
+    reports.mkdir()
+    a = add_drop(1, 2)
+    write_props(reports, "2026-12-12", T0, [a])
+    monkeypatch.setattr(orchestrator, "run_daily", lambda lg, me, year, now: NS(proposals=[]))
+    monkeypatch.setattr(orchestrator, "write_report", lambda r, d: None)
+    when = T0 + timedelta(hours=2)
+    rep, daily = action_tracker.track_and_recompute(FakeLeague([topic(when, fa_add(1), drop(2))]), Me(), 2027, when,
+                                                    None, reports, cache, can_recompute=lambda: True)
+    assert daily is not None and rep.recompute_s is not None and not rep.deferred
+    assert RunState.load(cache).last_full_at() == when

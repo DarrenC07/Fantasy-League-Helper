@@ -359,6 +359,8 @@ class TrackReport:
     open: dict[str, Tracked] = field(default_factory=dict)   # still open afterwards
     feed_from: datetime | None = None                   # oldest feed item read
     own_moves: list[str] = field(default_factory=list)  # our unproposed roster moves that cancelled something
+    recompute_s: float | None = None                    # seconds the re-run after a match took (alert poll)
+    deferred: bool = False                              # re-run skipped: no time left in the alert task
 
     def by(self, decision: str) -> list[dict]:
         return [e for e in self.entries if e["decision"] == decision]
@@ -556,17 +558,30 @@ def finish_recompute(rep: TrackReport, new_proposals: list[Proposal], now: datet
 
 
 def track_and_recompute(league, me, year: int, now: datetime, refresh=None, reports_dir: Path | None = None,
-                        cache_dir: Path = CACHE):
+                        cache_dir: Path = CACHE, can_recompute=None):
     """The alert poll's step: track; after a match or a cancellation, a new run (fresh rosters) replaces the
-    proposals. Returns (TrackReport, DailyReport or None). The daily run tracks first and is its own recompute."""
+    proposals. Returns (TrackReport, DailyReport or None). The daily run tracks first and is its own recompute.
+
+    `can_recompute()` (optional) is asked before the re-run: the alert task has a time limit, and a re-run that
+    can't finish inside it is left to the next full run (`rep.deferred`). `rep.recompute_s` = re-run seconds."""
+    import time as _time
+
     from agents.orchestrator import REPORTS, run_daily, write_report
+    from core.run_schedule import record_full_run, set_recompute_pending
     rep = run_tracking(league, me, now, reports_dir, cache_dir)
     if not rep.recompute:
         return rep, None
+    if can_recompute is not None and not can_recompute():
+        rep.deferred = True
+        set_recompute_pending(now, cache_dir)
+        return rep, None
+    t0 = _time.monotonic()
     if refresh is not None:
         league, me = refresh()
     daily = run_daily(league, me, year, now)
     daily.tracking = rep
     write_report(daily, reports_dir or REPORTS)
     finish_recompute(rep, daily.proposals, now, reports_dir, cache_dir)
+    record_full_run(now, cache_dir)
+    rep.recompute_s = _time.monotonic() - t0
     return rep, daily

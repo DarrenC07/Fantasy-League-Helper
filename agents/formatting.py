@@ -38,7 +38,8 @@ def scout_summary_lines(rep) -> list[str]:
     if rep.used >= rep.limit:
         out.append("No acquisitions left this matchup. Nothing to propose.")
         return out
-    out.append(f"Scanned {rep.pool_size} FA/waiver players over periods {rep.periods[0]}-{rep.periods[-1]}.")
+    span = f"periods {rep.periods[0]}-{rep.periods[-1]}" if rep.periods else "no periods left in this matchup"
+    out.append(f"Scanned {rep.pool_size} FA/waiver players over {span}.")
     if rep.small:
         out.append("Watch list (under 5 GP, projection not trustworthy yet): "
                    + ", ".join(f"{m.add.name} ({m.add.view.gp} GP)" for m in rep.small[:6]))
@@ -90,7 +91,8 @@ def lineup_lines(plan, tablefmt="simple") -> list[str]:
 
 
 def week_lines(wp, tablefmt="simple") -> list[str]:
-    out = [f"Rest of matchup {wp.matchup} (periods {wp.periods[0]}-{wp.periods[-1]})",
+    out = [f"Rest of matchup {wp.matchup} (periods {wp.periods[0]}-{wp.periods[-1]})" if wp.periods
+           else f"Matchup {wp.matchup}: no periods left (ESPN rolls to the next matchup overnight)",
            tabulate([[p, n, f"{fp:.1f}"] for p, (fp, n) in wp.my_days.items()],
                     headers=["Period", "Our players w/ games", "Proj FP (best lineup)"], tablefmt=tablefmt),
            "", "Projected final (assumes every team starts its best lineup daily):"]

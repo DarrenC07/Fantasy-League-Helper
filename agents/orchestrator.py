@@ -92,6 +92,28 @@ def run_daily(league, me, year: int, now: datetime | None = None) -> DailyReport
     return DailyReport(now, me.team_name, win, plan, week, scout, ir, watch, trades, news, adjust, proposals)
 
 
+def run_tracked(league, me, year: int, now: datetime, reports_dir: Path | None = None, cache_dir: Path | None = None,
+                write: bool = True) -> DailyReport:
+    """A full run: action tracking first (our ESPN moves vs the open proposals), then every agent; this run is
+    the recompute after any match. Every scheduled run uses it (morning report, post-final, pre-lock re-checks),
+    so a move made before a re-check is logged and its proposal closed. `write=False` = dry run: nothing goes to
+    decisions.jsonl or the tracking state (the caller writes the report wherever it likes)."""
+    from agents.action_tracker import CACHE, finish_recompute, run_tracking
+    cache_dir = cache_dir or CACHE
+    try:
+        tracking = run_tracking(league, me, now, reports_dir, cache_dir, write=write)
+    except Exception as e:  # noqa: BLE001 - tracking must never sink the report
+        tracking = None
+        print(f"action tracking failed ({type(e).__name__}: {e})")
+    from core.run_schedule import RunState
+    pending = RunState.load(cache_dir).recompute_pending   # an alert poll matched a move but had no time to re-run
+    report = run_daily(league, me, year, now)
+    report.tracking = tracking
+    if tracking is not None and (tracking.recompute or pending):
+        finish_recompute(tracking, report.proposals, now, reports_dir, cache_dir, write=write)
+    return report
+
+
 # ---------------- rendering ----------------
 
 def _fmt_num(x, spec):

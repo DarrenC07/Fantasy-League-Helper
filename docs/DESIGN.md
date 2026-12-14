@@ -22,7 +22,7 @@ catch it.
                             |                                     |
                      core/  (data + pure models)          agents/web_news.py
                             |                                     |
-    league_settings ── timing ── projection ── availability ── consistency ── schedule
+    league_settings ── timing ── run_schedule ── projection ── availability ── consistency ── schedule
                             |
                      agents/  (each returns data: Proposals or a report object)
    lineup_optimizer · waiver_scout · ir_options · trade_analyst · league_watcher
@@ -32,6 +32,7 @@ catch it.
                             |
           scripts/  (command-line entry points; they only format)
      daily.py → reports/YYYY-MM-DD.md + .proposals.json → Discord
+     game_night.py (post-final run, pre-lock re-checks) → same report → Discord
      alerts.py (5-minute poll + action tracking) → Discord
      decide.py, track.py → reports/decisions.jsonl
 ```
@@ -164,6 +165,28 @@ decision_window()` turns the league's pro schedule into three facts every agent 
 The matchup calendar (`core/schedule.py`) maps ESPN's matchup units (calendar weeks) to scoring days,
 including an All-Star week folded into its neighbour and two-week playoff rounds. It is checked against
 ESPN's own matchup ids, and falls back to a simple "ends Sunday" rule if they disagree.
+
+## Scheduled runs
+
+Every full run is the same flow (`orchestrator.run_tracked`): action tracking first, then every agent,
+then the report and a Discord post. Tracking first means a move the user made since the last run is
+logged and its proposal closed before new proposals are written. Three times a day are covered:
+
+- **Morning report**, at a fixed hour.
+- **Post-final run**: once the last game of the night is estimated final (`timing`) and not before 01:30
+  in the league's time zone, so the next day's proposals rest on complete stats. On the last night of a
+  matchup ESPN keeps the old matchup current until an overnight rollover, while the decision window
+  already targets the next matchup's first day; the run waits for the rollover (and leaves the day to the
+  morning report if it doesn't come in time), because every agent reads the current matchup.
+- **Pre-lock re-checks**: 45 minutes before each cluster of tip times (tips within 30 minutes of a
+  cluster's first tip share one check), so a late scratch or a half-made lineup is caught before those
+  players lock. `core/run_schedule.py` builds the plan from the pro schedule.
+
+One five-minute due check runs whichever is due (the latest due run; older missed ones are skipped,
+and a run is skipped when another full run happened in the previous 15 minutes). It caches the plan
+and only loads the league to rebuild it every few hours or to run. When the alert poll's re-run after
+a tracked move wouldn't fit in what's left of its task's time limit, it marks a re-run pending and the
+next due check does it. Nothing is executed: every run only proposes.
 
 ## Agents
 

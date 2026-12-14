@@ -57,7 +57,8 @@ NBA stats aren't final until the last game of the night ends, and each player's 
 
 ## Results
 
-- Runs unattended on a schedule: morning reports and real-time alerts on Discord.
+- Runs unattended on a schedule: morning reports, a run once the night's stats are final, re-checks
+  before each wave of tip-offs, and real-time alerts on Discord. It proposes; it never makes a move.
 - Caught a trade that ESPN's news feed missed, by comparing each player's team against a saved snapshot and the RotoWire and NBC feeds.
 - Flagged a one-day player loan between two teams that were playing each other in a matchup projected within 1%.
 - Found rest patterns on the second night of back-to-backs that cut two players' rest-of-season value by 37–39%.
@@ -124,6 +125,8 @@ The cookies and webhook URL are kept only in `.env`, which is gitignored.
 ```bash
 python scripts/daily.py                                  # full daily report → reports/YYYY-MM-DD.md
 python scripts/alerts.py --once                          # one alert poll (loops without --once)
+python scripts/game_night.py --plan                      # today's post-final run and pre-lock re-checks
+python scripts/game_night.py --run pre_lock --dry-run    # one run of that type, nothing posted or logged
 python scripts/lineup.py                                 # lineup optimizer report
 python scripts/scout.py                                  # waiver and streaming report
 python scripts/trade.py --give "Player A" --get "Player B"   # evaluate a trade (no args: suggestions)
@@ -132,12 +135,12 @@ python scripts/decide.py <id> approve|reject [note]      # record a decision on 
 python scripts/track.py --dry-run                        # which open proposals match my ESPN moves
 ```
 
-Scheduling on Windows: `scripts/run_daily.cmd` is set up as a daily 8 AM task, and `scripts/install_alerts_task.ps1` creates the 5-minute alerts task.
+Scheduling on Windows: `scripts/run_daily.cmd` is set up as a daily 8 AM task, `scripts/install_alerts_task.ps1` creates the 5-minute alerts task, and `scripts/install_game_night_task.ps1` creates the 5-minute due check for the post-final run and the pre-lock re-checks.
 
 ## Testing
 
 ```bash
-python -m pytest -q                       # 175 unit tests on synthetic rosters, game logs, and news
+python -m pytest -q                       # 194 unit tests on synthetic rosters, game logs, and news
 python scripts/leak_scan.py --history     # checks tracked files and every commit for secrets and private league names
 ```
 
