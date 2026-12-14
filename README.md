@@ -6,14 +6,6 @@ It only reads from ESPN and never writes to it. The system proposes, alerts, and
 
 <!-- Screenshot to add: a morning report or a Discord alert, with other managers' names blurred, saved as docs/screenshot-report.png. -->
 
-## Why I built it
-
-My league's scoring is unusual. Missed shots (−1) and turnovers (−2) cost points, while steals and blocks are worth +4, so ESPN's default rankings don't fit it. ESPN's projections were also badly off: one player projected at 34.3 fantasy points (FP) per game was averaging 23.7 after 22 games. And ESPN's news feed missed a major trade.
-
-Each week is also worth 2 league points in my league: 1 for winning the matchup and 1 for finishing in the top 5 of 10 teams in total points. So the goal is the highest total each week, not just beating one opponent. ESPN doesn't expose that bonus in its API, so it's an option in `league.toml`.
-
-I wanted a system that values players under my league's actual rules, checks every move against recent game logs and news, and gets recommendations to me in the window between the previous night's final stats and the next day's first tip-off.
-
 ## Features
 
 - **Lineup optimizer:** picks each day's starters for the league's slots from position-eligible players as an assignment problem, solved with the Hungarian algorithm (SciPy `linear_sum_assignment`). Players whose game has started keep their slot.
