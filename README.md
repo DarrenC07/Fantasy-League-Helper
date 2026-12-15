@@ -81,7 +81,8 @@ core/      league settings, scoring, ESPN client, projection, consistency, timin
            proposals, notifications
 agents/    lineup optimizer, waiver scout, IR options, trade analyst, league watcher,
            live alerts, news (ESPN + web), projection adjustments, action tracker, orchestrator
-scripts/   command-line entry points and Task Scheduler wrappers
+scripts/   command-line entry points, Task Scheduler wrappers, and scheduler.py (host runner)
+deploy/    Dockerfile, docker-compose.yml and a systemd unit for running it on a server
 tests/     unit tests on synthetic rosters, game logs, feeds and news
 docs/      DESIGN.md: architecture, valuation approach and design choices
 ```
@@ -135,12 +136,14 @@ python scripts/decide.py <id> approve|reject [note]      # record a decision on 
 python scripts/track.py --dry-run                        # which open proposals match my ESPN moves
 ```
 
-Scheduling on Windows: `scripts/run_daily.cmd` is set up as a daily 8 AM task, `scripts/install_alerts_task.ps1` creates the 5-minute alerts task, and `scripts/install_game_night_task.ps1` creates the 5-minute due check for the post-final run and the pre-lock re-checks.
+Scheduling on Windows: `scripts/run_daily.cmd` is set up as a daily 8 AM task, `scripts/install_alerts_task.ps1` creates the 5-minute alerts task, and `scripts/install_game_night_task.ps1` creates the 5-minute due check for the post-final run and the pre-lock re-checks. `scripts/install_wake_task.ps1` (optional) wakes a sleeping PC once a night for the post-final run.
+
+Scheduling on a server: `python scripts/scheduler.py` runs all three jobs in one process (`--plan` shows when each is next due). With Docker, put `.env` and `league.toml` in the repo folder and run `docker compose -f deploy/docker-compose.yml up -d --build`; `cache/` and `reports/` are mounted, so copy them over first to carry state. Set the host's time zone to the league's (the runner checks).
 
 ## Testing
 
 ```bash
-python -m pytest -q                       # 194 unit tests on synthetic rosters, game logs, and news
+python -m pytest -q                       # 214 unit tests on synthetic rosters, game logs, feeds and news
 python scripts/leak_scan.py --history     # checks tracked files and every commit for secrets and private league names
 ```
 
@@ -156,7 +159,8 @@ I built this with Claude Code as an AI pair programmer. I set the requirements a
 - [x] News-driven projection adjustments (availability, role, rest)
 - [x] League settings read from ESPN, so it works for any ESPN points league
 - [x] Action tracking: match my actual ESPN moves to proposals (taken / not taken), cancel conflicts, recompute
-- [ ] More runs: one after the night's stats are final, and re-checks before each cluster of tip-off times
+- [x] More runs: one after the night's stats are final, and re-checks before each cluster of tip-off times
+- [x] Hosting: one-process scheduler, Docker and systemd recipes; network retries; quieter re-checks
 - [ ] Measure how taken advice performed; backtest proposals against outcomes, and learn weights in place of hand-set ones
 
 ## License

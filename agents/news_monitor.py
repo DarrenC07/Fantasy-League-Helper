@@ -116,6 +116,20 @@ def tag(text: str) -> set[str]:
     return {name for name, rx in FLAGS.items() if re.search(rx, text, re.IGNORECASE)}
 
 
+def mentions_early(name: str | None, headline: str, story: str) -> bool:
+    """His last name in the headline or the story's first sentence. ESPN attaches slate previews and columns
+    ("With the NBA Cup in the books, the regular season gets a little more regular...") to every player they
+    mention; a real blurb about him names him right away. No name = keep (nothing to check against)."""
+    from agents.web_news import norm_name
+    words = norm_name(name or "").split()
+    words = [w for w in words if w not in ("jr", "sr", "ii", "iii", "iv")]
+    if not words:
+        return True
+    first = re.split(r"(?<=[.!?])\s+(?=[A-Z\"'])", (story or "").strip(), maxsplit=1)[0]
+    text = set(norm_name(f"{headline} {first}").split())
+    return words[-1] in text
+
+
 def recent_news(player, days: int = 10, now: datetime | None = None, web: bool = True) -> list[NewsItem]:
     """News for a Player fetched with league.player_info(..., include_news=True), newest first,
     merged with RotoWire / NBC items for the same name (when web_news is active) and deduped.
@@ -133,6 +147,12 @@ def recent_news(player, days: int = 10, now: datetime | None = None, web: bool =
             continue
         if re.search(r"highlights|video|recap$", head, re.IGNORECASE) and not story:
             continue
+        name = getattr(player, "name", None)
+        if not mentions_early(name, head, story):
+            continue                     # a column or slate preview that only mentions him
+        if not mentions_early(name, "", story):
+            story = ""                   # a column named after him ("adds: Wendell Carter Jr., ..."): its body is
+                                         # about the whole slate, so show and tag the headline only
         out.append(NewsItem(when, head, story, tag(head + " " + story), uid=f"espn:{n.get('id', '')}"))
     if web:
         out += [from_web(w) for w in web_news.items_for(getattr(player, "name", None), now - timedelta(days=days))]

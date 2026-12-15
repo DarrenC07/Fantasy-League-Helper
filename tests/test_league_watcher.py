@@ -139,15 +139,16 @@ def test_loan_between_this_weeks_opponents():
 
 
 def test_handoff_flags_other_teams_only():
-    txs = [Tx(T0, "B", "WAIVER ADDED", "p"), Tx(T0 - timedelta(hours=20), "A", "DROPPED", "p"),
-           Tx(T0, "Us", "FA ADDED", "q"), Tx(T0 - timedelta(hours=5), "A", "DROPPED", "q"),
-           Tx(T0, "C", "FA ADDED", "r"), Tx(T0 - timedelta(days=10), "A", "DROPPED", "r")]
-    f = handoff_flags(txs, "Us")
+    # Our team (id 7) shows under a new name: matching is by id, so a mid-season rename changes nothing.
+    txs = [Tx(T0, "B", "WAIVER ADDED", "p", team_id=2), Tx(T0 - timedelta(hours=20), "A", "DROPPED", "p", team_id=1),
+           Tx(T0, "Renamed Us", "FA ADDED", "q", team_id=7), Tx(T0 - timedelta(hours=5), "A", "DROPPED", "q", team_id=1),
+           Tx(T0, "C", "FA ADDED", "r", team_id=3), Tx(T0 - timedelta(days=10), "A", "DROPPED", "r", team_id=1)]
+    f = handoff_flags(txs, 7)
     assert len(f) == 1 and f[0].startswith("handoff: A dropped p") and "B added him 20h later" in f[0]
-    assert handoff_flags(txs, "Us", since=T0 + timedelta(hours=1)) == []
+    assert handoff_flags(txs, 7, since=T0 + timedelta(hours=1)) == []
     vals = {"p": PlayerValue(500, 50, 31.0)}
-    assert "(31.0 FP/G)" in handoff_flags(txs, "Us", values=vals)[0]
-    assert handoff_flags(txs, "Us", values={"p": PlayerValue(300, 30, 18.0)}) == []   # fringe player
+    assert "(31.0 FP/G)" in handoff_flags(txs, 7, values=vals)[0]
+    assert handoff_flags(txs, 7, values={"p": PlayerValue(300, 30, 18.0)}) == []   # fringe player
 
 
 def test_cutoff_gap_unchanged_after_move(top5):
@@ -155,3 +156,14 @@ def test_cutoff_gap_unchanged_after_move(top5):
     rows = [(t, 100.0 * (10 - i), 0.0) for i, t in enumerate(teams)]
     wk = WeekProjection(8, [50], {}, rows, teams[2], None)
     assert wk.my_rank == 3 and wk.cutoff_gap == 800 - 500   # vs #6
+
+
+def test_in_progress_game_keeps_its_unplayed_share():
+    from datetime import datetime, timedelta
+
+    from agents.league_watcher import LIVE_GAME, remaining_share
+    tip = datetime(2026, 12, 14, 19)
+    assert remaining_share(tip, tip - timedelta(minutes=5)) == 0.0        # not started: counted elsewhere
+    assert remaining_share(tip, tip) == 1.0
+    assert abs(remaining_share(tip, tip + LIVE_GAME / 2) - 0.5) < 1e-9
+    assert remaining_share(tip, tip + LIVE_GAME + timedelta(minutes=1)) == 0.0

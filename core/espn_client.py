@@ -31,6 +31,30 @@ def get_league(cfg: Config | None = None) -> League:
         raise ESPNAuthError(f"ESPN request failed ({e}). If this persists, refresh cookies. {AUTH_HELP}") from None
 
 
+NETWORK_ERRORS = ()   # filled below: requests' connection/timeout errors (a PC just woke, Wi-Fi not up yet)
+try:
+    import requests as _rq
+    NETWORK_ERRORS = (_rq.exceptions.ConnectionError, _rq.exceptions.Timeout)
+except ImportError:  # pragma: no cover
+    pass
+
+
+def get_league_retry(cfg: Config | None = None, attempts: int = 6, wait_s: float = 30.0, sleep=None) -> League:
+    """get_league(), retrying network errors (DNS, connection refused, timeouts) `attempts` times, `wait_s` apart.
+    A scheduled run right after the PC wakes often has no network for a minute; without this the 08:00 report
+    and the 01:30 post-final run were lost to a single DNS failure. Auth / config errors are never retried."""
+    import time
+    sleep = sleep or time.sleep
+    for i in range(attempts):
+        try:
+            return get_league(cfg)
+        except NETWORK_ERRORS:
+            if i == attempts - 1:
+                raise
+            sleep(wait_s)
+    raise RuntimeError("unreachable")
+
+
 def norm_guid(s: str) -> str:
     return str(s or "").strip().strip("{}").lower()
 

@@ -89,7 +89,16 @@ def run_daily(league, me, year: int, now: datetime | None = None) -> DailyReport
     trades = run_trades(league, me, year, win, now, standings=watch.standings, contexts=ctxs)
     proposals = ([p for p in [plan.proposal(win.closes_at)] if p] + list(ir.proposals) + list(scout.proposals)
                  + list(trades.proposals))
+    proposals, expired = drop_expired(proposals, now)
+    for p in expired:   # safety net: an agent bug must never send a move whose deadline already passed
+        print(f"dropped expired proposal {p.id} ({p.title}): deadline {p.closes_at:%a %H:%M} already passed")
     return DailyReport(now, me.team_name, win, plan, week, scout, ir, watch, trades, news, adjust, proposals)
+
+
+def drop_expired(proposals: list[Proposal], now: datetime) -> tuple[list[Proposal], list[Proposal]]:
+    """(still actionable, already past their deadline). A proposal without a deadline is kept."""
+    keep = [p for p in proposals if p.closes_at is None or p.closes_at > now]
+    return keep, [p for p in proposals if p not in keep]
 
 
 def run_tracked(league, me, year: int, now: datetime, reports_dir: Path | None = None, cache_dir: Path | None = None,
@@ -289,6 +298,18 @@ def summary_text(r: DailyReport) -> str:
         out.append(f"League watch: {len(f)} flag(s). {first}" + (" (more in report)" if len(f) > 1 else ""))
     out.append(f"Report: reports/{r.now:%Y-%m-%d}.md")
     return "\n".join(out)
+
+
+def post_signature(r: DailyReport) -> list[str]:
+    """What makes a run worth a Discord post: its proposal ids, the loud warnings (IR lock) and tracked moves.
+    A pre-lock re-check whose signature equals the last post's is logged, not posted (the handoff notes asked
+    for less noise: up to four re-checks an evening). Numbers moving inside the same proposals don't count."""
+    sig = sorted(p.id for p in r.proposals)
+    if r.ir:
+        sig += sorted(w for w in r.ir.warnings if w.startswith("!!"))
+    if r.tracking is not None:
+        sig += sorted(f"{e['decision']}:{e['id']}" for e in r.tracking.entries)
+    return sig
 
 
 # ---------------- files ----------------

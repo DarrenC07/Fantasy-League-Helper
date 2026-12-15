@@ -98,8 +98,11 @@ expected = w × ESPN projection + (1 − w) × form,   w = 5 / (5 + games played
 At 22 games the projection carries 19% of the weight. Injury status scales a scheduled game: OUT counts
 as zero, day-to-day as 0.75.
 
-No move is proposed on projection alone. Trade suggestions must also help on actual form (no ESPN
-prior), and every proposal carries game-log and news checks.
+No move is proposed on projection alone. A streaming add must clear the bar twice: once on the blended
+projection and once with both players valued on actual form only (season and last-15 FP/G, no ESPN prior).
+A free agent with a handful of games and a generous preseason projection can look like a stream on the
+blend while his real production says otherwise; a live run caught exactly that case. Trade suggestions
+must also help on actual form, and every proposal carries game-log and news checks.
 
 ### Marginal lineup gain
 
@@ -162,6 +165,16 @@ decision_window()` turns the league's pro schedule into three facts every agent 
 - `target_period`: the day the decisions are for;
 - `closes_at`: that day's first tip-off, the deadline every proposal states.
 
+While games are live the window has a fourth phase. Once every game of the night has tipped, nothing about
+that day can change, but its stats are still partial: the window then targets the next game day (deadline =
+its first tip) and still judges players only on stats through the day before. Without it, proposals made
+late in the evening carried a deadline that had already passed. As a last guard, a run never sends a
+proposal whose deadline is in the past, and an add only counts games that haven't tipped yet.
+
+The projected weekly totals use ESPN's live score for points already scored. A starter whose game is in
+progress also adds his projection times the share of the game still to play; counting him as zero made
+whichever team had more players mid-game look worse, and moved the weekly top-N race by over 150 points
+in an hour.
 The matchup calendar (`core/schedule.py`) maps ESPN's matchup units (calendar weeks) to scoring days,
 including an All-Star week folded into its neighbour and two-week playoff rounds. It is checked against
 ESPN's own matchup ids, and falls back to a simple "ends Sunday" rule if they disagree.
@@ -186,7 +199,12 @@ One five-minute due check runs whichever is due (the latest due run; older misse
 and a run is skipped when another full run happened in the previous 15 minutes). It caches the plan
 and only loads the league to rebuild it every few hours or to run. When the alert poll's re-run after
 a tracked move wouldn't fit in what's left of its task's time limit, it marks a re-run pending and the
-next due check does it. Nothing is executed: every run only proposes.
+next due check does it. The alert poll also asks for a re-run when one of the user's players changes injury
+status, so the lineup and IR proposals follow the news within minutes. A pre-lock re-check posts to Discord
+only when its proposal ids, loud warnings or tracked moves differ from the last post; otherwise it only
+writes the report. Every entry point retries the league load on network errors (a PC that just woke often
+has no network for a minute) and never marks a run as started before ESPN answered. Nothing is executed:
+every run only proposes.
 
 ## Agents
 
@@ -220,6 +238,13 @@ Player news comes from ESPN, RotoWire and NBC Sports. Items are matched to playe
 de-duplicated across sources, tagged (injury, role, trade, rest), and stored as a headline and a short
 summary only. The system also watches for changes no news item reports: a player's NBA team changing in
 ESPN's data, and injury status changes such as a return date that passes while the player is still out.
+Return days skip dates that have passed (a player can return, play, then sit again, and an old "next
+chance Thursday" must not come back), read one-game absences with a stated reason ("resting Monday",
+"injury management on a back-to-back") as a return the next day, and snap to the player's next actual
+game. When one of the user's injured-reserve players is upgraded from out, the alert says so loudly: with
+the league's IR roster lock, every add is blocked until he is activated. ESPN attaches slate previews and
+columns to every player they mention; news checks keep an ESPN item only when the player is named in its
+headline or first sentence.
 
 ## Action tracking
 
@@ -247,6 +272,24 @@ because a re-run can rewrite a day's file.
 Every line goes to the gitignored decision log next to the user's approve/reject decisions, with the
 time the move happened.
 
+## Hosting
+
+Every scheduled entry point is a one-shot script, so anything that can start a command every few minutes
+can drive the system. Two ways are provided:
+
+- **Windows Task Scheduler** (the original setup): a morning report task, the five-minute alert poll and
+  the five-minute game-night due check. A sleeping PC skips night runs; an optional task wakes it once a
+  night for the post-final run.
+- **`scripts/scheduler.py`**: one long-running process with the same three jobs and cadences, for a Linux
+  VM, a container (`deploy/Dockerfile`, `deploy/docker-compose.yml`) or systemd
+  (`deploy/fantasy-helper.service`). Each job runs in its own thread, one instance at a time, with a
+  ten-minute limit. A morning report missed while the host was down runs once if the host is back within
+  six hours. Because the scripts use machine-local time and the league's time zone only for labels, the
+  runner refuses to start when the host's zone differs from the league's.
+
+State a host must carry: `cache/` (seen ids, snapshots, run state), `reports/` (proposals and the decision
+log), `.env` and `league.toml`. None of them is in git or in the image; they are mounted.
+
 ## Design choices
 
 - **Proposals are the only output that asks for action.** Each one has a stable id: a short SHA-256 of
@@ -269,6 +312,4 @@ time the move happened.
 ## What's next
 
 - **Advice performance**: score taken and not-taken proposals against what the players actually did.
-- **More runs**: one after the night's stats are final, and re-checks before each cluster of tip-off times.
-- **Waiver position in the scout**: the alerts read the live waiver order; the scout's claim text should too.
 - **Backtesting**: score past proposals against what happened, and learn weights that are hand-set today.

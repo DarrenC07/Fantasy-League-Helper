@@ -1,0 +1,19 @@
+# systemd unit for a Linux host without Docker. Install:
+#   sudo cp deploy/fantasy-helper.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now fantasy-helper
+# Edit User and WorkingDirectory first. .env and league.toml live in WorkingDirectory (never in git).
+[Unit]
+Description=Fantasy League Helper scheduler (read-only toward ESPN)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=helper
+WorkingDirectory=/opt/fantasy-league-helper
+Environment=TZ=America/New_York
+ExecStart=/opt/fantasy-league-helper/.venv/bin/python scripts/scheduler.py
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

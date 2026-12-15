@@ -135,3 +135,51 @@ def test_ir_drop_cost_measured_against_replacement():
     opts = options_for(ret, 40.0, active, [keeper], [], [52], {52: PAST}, 56, healthy=False, repl=r)
     o = opts[0]
     assert o.ros_delta == -(60 - 45) and o.repl_name == "wire_guy"
+
+
+# ---------------- single-game absences + stale return days (live Dec 14: Barrett) ----------------
+
+def test_single_game_absence_returns_the_next_day():
+    from agents.ir_options import parse_return_date
+    mon = date(2026, 12, 14)
+    assert parse_return_date("Resting Monday. Barrett (hamstring injury management) has been ruled out for "
+                             "Monday's game against the Hornets.", mon) == date(2026, 12, 15)
+    assert parse_return_date("RJ Barrett (hamstring) is out for Monday’s game against the Hornets. Barrett is having "
+                             "his hamstring injury managed on the second night of a back-to-back.",
+                             mon) == date(2026, 12, 15)
+    # No rest-type reason: "out Monday" alone says nothing about Tuesday.
+    assert parse_return_date("RJ Barrett (hamstring) is out for Monday's game against the Hornets.", mon) is None
+    # Multi-week absences are not single-game rests.
+    assert parse_return_date("He will rest Monday and is expected to be out for several weeks.", mon) is None
+    assert parse_return_date("He underwent surgery and will rest Monday.", mon) is None
+
+
+def _item(when, head, story=""):
+    from agents.news_monitor import NewsItem
+    return NewsItem(when, head, story, set())
+
+
+def test_next_return_skips_passed_days_and_prefers_newer_items():
+    from agents.ir_options import next_return
+    now = datetime(2026, 12, 14, 21)
+    old = _item(datetime(2026, 12, 7, 10), "Out again",
+                "His next chance to suit up will come Thursday against the Bucks.")
+    # Only the stale item: its Dec 10 already passed -> no usable return day, but say what it was.
+    d, line = next_return([old], now)
+    assert d is None and "Dec 10" in line and "passed" in line
+    rest = _item(datetime(2026, 12, 14, 12, 52), "Resting Monday",
+                 "Barrett (hamstring injury management) has been ruled out for Monday's game against the Hornets.")
+    d, line = next_return([rest, old], now)
+    assert d == date(2026, 12, 15) and "Resting Monday" in line
+    # ESPN's own expected return date wins when it is still ahead.
+    d, _ = next_return([rest, old], now, espn=date(2026, 12, 18))
+    assert d == date(2026, 12, 18)
+    d, _ = next_return([rest, old], now, espn=date(2026, 12, 1))   # stale ESPN date is ignored
+    assert d == date(2026, 12, 15)
+
+
+def test_first_game_after_skips_a_tipped_game():
+    from agents.ir_options import _first_game_on_or_after
+    x = Asset("x", UT, 30, {56: datetime(2026, 12, 14, 19), 57: datetime(2026, 12, 15, 19)})
+    assert _first_game_on_or_after(x, date(2026, 12, 14), datetime(2026, 12, 14, 20))[0] == 57
+    assert _first_game_on_or_after(x, date(2026, 12, 14), datetime(2026, 12, 14, 18))[0] == 56

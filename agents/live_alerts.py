@@ -161,7 +161,7 @@ def value_drop(roster: list, fa, periods: list[int], now_by_period: dict, ros_fr
     If he can't help this matchup at all, the drop shown is our CHEAPEST one (least ROS over
     replacement), and only a real per-game upgrade on projection AND form counts as beating it.
     """
-    from agents.waiver_scout import MIN_EDGE, MIN_GP, MIN_WEEK_GAIN, Move, edge, evaluate, over_replacement, ros_value
+    from agents.waiver_scout import MIN_GP, Move, evaluate, form_move, over_replacement, ros_value, worth
     moves = evaluate(roster, [fa], periods, now_by_period, ros_from, repl=repl)
     if moves:
         m = moves[0]
@@ -173,7 +173,7 @@ def value_drop(roster: list, fa, periods: list[int], now_by_period: dict, ros_fr
         m = Move(fa, d, 0.0, 0, ros_value(fa, ros_from), ros_value(d, ros_from),
                  share_add=fa.availability, share_drop=d.availability, repl_add=ra[0], repl_drop=rd[0], repl_add_name=ra[1], repl_drop_name=rd[1])
     gp = fa.view.gp if fa.view is not None else 0
-    beats = gp >= MIN_GP and m.score > 0 and (m.week_gain >= MIN_WEEK_GAIN or edge(m) >= MIN_EDGE)
+    beats = gp >= MIN_GP and worth(m, form_move(roster, m, periods, now_by_period, ros_from, repl))
     return m, beats
 
 
@@ -276,6 +276,7 @@ class PollResult:
     new: int = 0
     messages: list[str] = field(default_factory=list)   # one Discord message each
     proposals: list = field(default_factory=list)
+    rerun: str | None = None       # a re-run was requested (our player's status changed)
 
 
 class _Live:
@@ -334,7 +335,8 @@ def assess_drop(live: _Live, tx) -> DropAlert:
     if a.verdict in (ACT_NOW, CLAIM_EARLY):
         m = a.move
         waiver = status == "WAIVERS" and a.clears is not None
-        tips = [fa.games[p] for p in L.periods if p in fa.games and p >= fa.available_from]
+        from agents.waiver_scout import playable
+        tips = [fa.games[p] for p in L.periods if playable(fa, p, L.now_by_period)]
         closes = a.clears if waiver else (min(tips) if tips else L.win.closes_at)
         a.proposal = Proposal(
             kind="add_drop",
@@ -403,18 +405,24 @@ def assess_trades(league, me, year: int, now: datetime, trades, cache_dir: Path)
     return msgs
 
 
-def poll_news(league, me, now: datetime, cache_dir: Path = CACHE) -> str | None:
+def poll_news(league, me, now: datetime, cache_dir: Path = CACHE) -> tuple[str | None, str | None]:
     """Urgent news + team changes for us and our opponent (web feeds only: ESPN's news costs one
-    request per player, too many for a 5-min poll; the morning report covers it)."""
+    request per player, too many for a 5-min poll; the morning report covers it).
+    Returns (Discord message, re-run reason): our players' status changes ask for a re-run (news_digest.status_actions)."""
     from agents import web_news
-    from agents.news_digest import alert_text, opponent, run_news
+    from agents.news_digest import alert_text, opponent, run_news, status_actions
     web_news.activate(now, cache_dir=cache_dir)
     d = run_news(league, me, opponent(league, me, cache_dir), [], now, "alerts", cache_dir, espn_news=False)
     for e in d.errors:
         print(f"{now:%H:%M} {e}")
     if d.seeded:
         print(f"{now:%H:%M} news: first run, recorded the current items, nothing posted.")
-    return alert_text(d)
+    ir_ids = {p.playerId for p in me.roster if p.lineupSlot == "IR"}
+    loud, reason = status_actions(d.status, d.groups, ir_ids, current().ir_slots)
+    msg = alert_text(d)
+    if loud:
+        msg = "\n".join(loud) + ("\n" + msg if msg else "")
+    return msg, reason
 
 
 def poll(league, me, year: int, now: datetime, cache_dir: Path = CACHE, reports_dir: Path | None = None,
@@ -433,10 +441,11 @@ def poll(league, me, year: int, now: datetime, cache_dir: Path = CACHE, reports_
         res.new = len(new)
     new = [t for t in new if me.team_id not in (t.team_id, t.to_id)]   # our own moves: action tracking
     live = _Live(league, me, year, now)
+    from agents.league_watcher import verb
     plain = []
     for t in new:
         if t.action in ("FA ADDED", "WAIVER ADDED"):
-            plain.append(f"{t.team} {t.action.lower()} {t.player} ({t.when:%a %H:%M})")
+            plain.append(f"{t.team} {verb(t)} {t.player} ({t.when:%a %H:%M})")
         elif t.action == "DROPPED":
             try:
                 a = assess_drop(live, t)
@@ -456,9 +465,13 @@ def poll(league, me, year: int, now: datetime, cache_dir: Path = CACHE, reports_
         res.messages.insert(0, "League moves:\n" + "\n".join(f"- {x}" for x in plain))
     if news:
         try:
-            msg = poll_news(league, me, now, cache_dir)
+            msg, reason = poll_news(league, me, now, cache_dir)
             if msg:
                 res.messages.append(msg)
+            if reason:
+                from core.run_schedule import set_recompute_pending
+                set_recompute_pending(now, cache_dir, reason)   # the game-night due check re-runs within ~5 min
+                res.rerun = reason
         except Exception as e:  # noqa: BLE001 - news must never stall the transaction alerts
             print(f"{now:%H:%M} news check failed ({type(e).__name__})")
     append_alert_proposals(res.proposals, now, reports_dir)

@@ -39,9 +39,19 @@ def test_mid_slate_is_live_and_stats_partial():
 
 
 def test_late_night_waits_for_last_game_to_finish():
-    # 23:30: last game tipped 22:00, probably still going -> stats not final yet.
+    # 23:30: last game tipped 22:00, probably still going -> stats not final yet, but nothing about today can move:
+    # decisions aim at the next game day with a deadline still ahead (Dec 14: trade ideas were stamped 22:00).
     w = decision_window(league(), datetime(2026, 12, 7, 23, 30))
-    assert w.phase == "games_live" and w.stats_final_through == 48
+    assert (w.phase, w.stats_final_through, w.target_period) == ("all_tipped", 48, 51)
+    assert w.closes_at == datetime(2026, 12, 9, 19, 30)
+    assert "all tipped" in w.describe(datetime(2026, 12, 7, 23, 30))
+
+
+def test_live_deadline_is_the_next_unlocked_tip():
+    lg = league()
+    lg.pro_schedule[4] = {"49": [{"id": 4, "date": ms(datetime(2026, 12, 7, 21)), "statsOfficial": False}]}
+    w = decision_window(lg, datetime(2026, 12, 7, 20))
+    assert w.phase == "games_live" and w.closes_at == datetime(2026, 12, 7, 21)
 
 
 def test_after_final_targets_next_game_day_skipping_off_days():

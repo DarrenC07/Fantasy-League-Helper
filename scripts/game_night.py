@@ -21,9 +21,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agents.orchestrator import run_tracked, summary_text, write_report  # noqa: E402
+from agents.orchestrator import post_signature, run_tracked, summary_text, write_report  # noqa: E402
 from core.config import ConfigError, load_config  # noqa: E402
-from core.espn_client import ESPNAuthError, get_league, get_my_team  # noqa: E402
+from core.espn_client import NETWORK_ERRORS, ESPNAuthError, get_league_retry, get_my_team  # noqa: E402
 from core.league_settings import tz_label  # noqa: E402
 from core.notify import send  # noqa: E402
 from core.run_schedule import (POST_FINAL, PRE_LOCK, RECOMPUTE, PlannedRun, RunState, league_day, next_run,  # noqa: E402
@@ -34,7 +34,7 @@ from core.timing import decision_window  # noqa: E402
 
 def load(cfg, session: dict):
     if "league" not in session:
-        session["league"] = get_league(cfg)
+        session["league"] = get_league_retry(cfg, attempts=3, wait_s=20)
         session["me"] = get_my_team(session["league"], cfg)
     return session["league"], session["me"]
 
@@ -57,8 +57,14 @@ def execute(cfg, run: PlannedRun, now: datetime, session: dict, notify: bool, dr
         text = f"**{run.label}**\n{summary_text(report)}"
         print(text)
         print(f"\nWrote {path}")
-        if notify:
+        sig = post_signature(report)
+        st = RunState.load()
+        if run.kind == PRE_LOCK and sig == st.last_posted:
+            print("Discord: not posted (same proposals, warnings and tracked moves as the last post).")
+        elif notify:
             print(send(text, attach=path if run.kind == POST_FINAL else None)[1])
+            st.last_posted = sig
+            st.save(datetime.now())
     print(f"{run.kind} run took {time.monotonic() - t0:.0f}s (window: {report.win.phase}, "
           f"target period {report.win.target_period})")
 
@@ -125,7 +131,8 @@ def main() -> int:
 
         run, passed = select_run(plan, now, set(st.done), st.last_full_at())
         if run is None and st.recompute_pending:   # the alert poll deferred its re-run after a match
-            run = PlannedRun(RECOMPUTE, now, now, session["league"].scoringPeriodId if session else 0, (now,))
+            run = PlannedRun(RECOMPUTE, now, now, session["league"].scoringPeriodId if session else 0, (now,),
+                             note=st.recompute_reason or "")
         for r in passed:
             st.done[r.key] = "covered" if run is None else f"passed over at {now:%H:%M}"
         if run is None:
@@ -142,8 +149,10 @@ def main() -> int:
             st.save(now)
             print(f"{now:%H:%M} post-final run waits: ESPN hasn't rolled to the next matchup yet (retry in 5 min).")
             return 0
+        load(cfg, session)    # network first: a run marked "started" that can't reach ESPN would be lost for good
         if run.kind == RECOMPUTE:
             st.recompute_pending = False
+            st.recompute_reason = None
         else:
             st.done[run.key] = f"started {now:%H:%M}"     # before running: a crash never loops every 5 min
         st.save(now)
@@ -159,6 +168,9 @@ def main() -> int:
         return 0
     except (IndexError, KeyError):
         raise                                   # bugs: keep the traceback in the log
+    except NETWORK_ERRORS as e:                 # no network (PC just woke, ESPN down): the next 5-min check retries
+        print(f"{datetime.now():%a %H:%M} network error ({type(e).__name__}); nothing run, retrying at the next check.")
+        return 0
     except (ConfigError, ESPNAuthError, LookupError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1

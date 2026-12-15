@@ -122,8 +122,16 @@ def top_streams_lines(rep, week=None, short: bool = False) -> list[str]:
         return []
     out = []
     worth = {id(m) for m in rep.worth}
+    proposed = {(p.move.get("add"), p.move.get("drop")) for p in getattr(rep, "proposals", [])}
+    form = getattr(rep, "form", {})
     for m in rep.top_streams:
-        tag = "" if id(m) in worth else f" ({BELOW_BAR})"
+        if id(m) not in worth:
+            tag = f" ({BELOW_BAR}" + (": fails on actual form" if id(m) in form and m.week_gain >= MIN_WEEK_GAIN
+                                      and m.score > 0 else "") + ")"
+        elif (m.add.name, m.drop.name) not in proposed:
+            tag = " (clears the bar; ranked below the proposals on score: week + 0.5 x ROS)"
+        else:
+            tag = " (proposed)"
         w = " (W)" if m.add.status == "WAIVERS" else ""
         if short:
             out.append(f"{m.add.name}{w} for {m.drop.name}: {m.week_gain:+.1f} this week{tag}")
@@ -166,9 +174,10 @@ def league_lines(watch, tablefmt="simple") -> list[str]:
     for tr, fl in watch.trades:
         if not fl:
             out.append(f"- Trade {tr.when:%a %b %d}: {tr.describe()} (nothing flagged)")
+    from agents.league_watcher import verb
     if watch.recent:
         out.append("Other teams' moves (last 48h): " + "; ".join(
-            f"{t.team} {t.action.lower()} {t.player}" for t in watch.recent[:15]))
+            f"{t.team} {verb(t)} {t.player}" for t in watch.recent[:15]))
     return out
 
 

@@ -52,7 +52,7 @@ def slate(league, period: int) -> Slate:
 
 @dataclass
 class Window:
-    phase: str               # "before_lock" | "games_live" | "stats_final"
+    phase: str               # "before_lock" | "games_live" | "all_tipped" | "stats_final"
     stats_final_through: int  # last scoring period whose stats can be trusted as complete
     target_period: int        # day the next lineup/roster decisions are for
     target_slate: Slate
@@ -66,7 +66,11 @@ class Window:
         day = self.closes_at.strftime("%a %b %d")
         if self.phase == "games_live":
             return (f"Games are LIVE today (period {self.target_period}). Today's stats are partial. "
-                    f"Only players with later tips can still move. Last tip {self.closes_at:%H:%M}.")
+                    f"Only players with later tips can still move; next tip {self.closes_at:%H:%M}.")
+        if self.phase == "all_tipped":
+            return (f"Tonight's games have all tipped (period {self.stats_final_through + 1}); stats are partial until "
+                    f"the last one ends. Next decisions: {day} (period {self.target_period}), first tip "
+                    f"{self.closes_at:%H:%M} ({h}h{m:02d}m left).")
         return (f"Decision window OPEN for {day} (period {self.target_period}): "
                 f"closes at first tip {self.closes_at:%H:%M} ({h}h{m:02d}m left).")
 
@@ -79,14 +83,19 @@ def decision_window(league, now: datetime | None = None) -> Window:
     if s.tips and now < s.first_tip:
         return Window("before_lock", today - 1, today, s, s.first_tip)
 
-    if s.tips and not s.all_official and now < s.est_final:
-        # Mid-slate: later-tipping players can still be changed until their own tip.
+    live = bool(s.tips) and not s.all_official and now < s.est_final
+    if live:
+        # Mid-slate: later-tipping players can still be changed until their own tip (the next one closes first).
         unlocked = [t for t in s.tips if t > now]
-        return Window("games_live", today - 1, today, s, unlocked[-1] if unlocked else s.last_tip)
+        if unlocked:
+            return Window("games_live", today - 1, today, s, unlocked[0])
+        # Every game has tipped: nothing about today can change any more, but its stats are still partial.
+        # Decisions now aim at the next game day (deadline = its first tip), judged on stats through yesterday.
 
-    # Tonight is done (or no games today): stats final through today, target next game day.
+    # Tonight is done (or no games today, or all tipped): target the next game day.
+    phase, final = ("all_tipped", today - 1) if live else ("stats_final", today)
     for p in range(today + 1, today + 1 + LOOKAHEAD_DAYS):
         nxt = slate(league, p)
         if nxt.tips:
-            return Window("stats_final", today, p, nxt, nxt.first_tip)
-    return Window("stats_final", today, today + 1, Slate(today + 1, [], False), None)
+            return Window(phase, final, p, nxt, nxt.first_tip)
+    return Window(phase, final, today + 1, Slate(today + 1, [], False), None)

@@ -76,6 +76,8 @@ def run_once(cfg, state: Backoff, notify: bool, force: bool, session: dict) -> N
         out(m, notify)
     if not res.messages:
         print(f"{now:%H:%M} no new league moves.")
+    if res.rerun:
+        print(f"{now:%H:%M} re-run requested ({res.rerun}): the game-night check runs it within ~5 min.")
     track(cfg, now, notify, session, refresh)
 
 

@@ -26,3 +26,14 @@ def test_recent_filter_and_order():
     items = recent_news(p, days=10, now=now)
     assert [i.headline for i in items] == ["b", "a"]
     assert items[1].story == "out with ankle sprain" and items[1].flags == {"injury"}
+
+
+def test_espn_columns_that_only_mention_a_player_are_not_his_news():
+    from agents.news_monitor import mentions_early
+    assert mentions_early("Charles Bassey", "", "With Draymond Green (shoulder) cleared to play, Bassey will return "
+                          "to the bench. The 26-year-old has appeared in 22 games.")
+    assert mentions_early("Wendell Carter Jr.", "Magic notes", "Carter gave Orlando another steady performance.")
+    assert not mentions_early("Wendell Carter Jr.", "", "With the NBA Cup in the books, the regular season gets a "
+                              "little more regular. Saturday presents a busy slate. Carter is a fine start.")
+    assert not mentions_early("Daniel Gafford", "Week 9 forecast", 'The NBA tips off this week with a huge, '
+                              '11-game slate. This is a "middle" week.')

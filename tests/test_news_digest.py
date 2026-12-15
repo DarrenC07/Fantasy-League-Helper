@@ -164,3 +164,54 @@ def test_return_day_prefers_espn_then_news():
     none = SimpleNamespace(expected_return_date=None)
     it = NewsItem(datetime(2026, 12, 8, 10), "Mobley (calf) out", "He could return as soon as Dec. 10.")
     assert return_day(none, [it]) == "2026-12-10"
+
+
+def test_status_actions_escalate_ir_lock_and_ask_for_a_rerun():
+    from agents.news_digest import status_actions
+
+    def ch(pid, name, old, new):
+        return {"pid": pid, "name": name, "kind": "status", "old": old, "new": new, "at": "2026-12-14T21:44:00",
+                "text": f"{name}: status {old} -> {new}"}
+    groups = {1: "ours", 2: "ours", 3: "opp", 4: "ours"}
+    # Live Dec 14 21:44: Barrett OUT -> DAY_TO_DAY while on our IR = the IR lock blocks every add.
+    lines, reason = status_actions([ch(1, "RJ Barrett", "OUT", "DAY_TO_DAY")], groups, {1}, 3)
+    assert "IR LOCK" in lines[0] and "blocks EVERY add" in lines[0] and reason == "RJ Barrett DAY_TO_DAY on IR"
+    # Active player ruled OUT: IR-eligible, re-run for the lineup.
+    lines, reason = status_actions([ch(2, "Tyrese Maxey", "ACTIVE", "OUT")], groups, {1}, 3)
+    assert "IR-eligible (an IR slot is open, 1/3 used)" in lines[0] and reason == "Tyrese Maxey ACTIVE -> OUT"
+    # Opponent changes and our IR player staying out: no re-run.
+    assert status_actions([ch(3, "Jayson Tatum", "OUT", "DAY_TO_DAY"), ch(4, "X", "OUT", "INJURY_RESERVE")],
+                          groups, {4}, 3) == ([], None)
+
+
+def test_rerun_reason_reaches_the_game_night_label(tmp_path):
+    from datetime import datetime
+
+    from core.run_schedule import RECOMPUTE, PlannedRun, RunState, record_full_run, set_recompute_pending
+    now = datetime(2026, 12, 14, 21, 44)
+    set_recompute_pending(now, tmp_path, "RJ Barrett DAY_TO_DAY on IR")
+    set_recompute_pending(now, tmp_path, "Tyrese Maxey ACTIVE -> OUT")
+    st = RunState.load(tmp_path)
+    assert st.recompute_pending and st.recompute_reason == "RJ Barrett DAY_TO_DAY on IR; Tyrese Maxey ACTIVE -> OUT"
+    run = PlannedRun(RECOMPUTE, now, now, 56, (now,), note=st.recompute_reason)
+    assert run.label.startswith("Re-run: RJ Barrett")
+    record_full_run(now, tmp_path)
+    st = RunState.load(tmp_path)
+    assert not st.recompute_pending and st.recompute_reason is None
+
+
+def test_return_day_skips_passed_days_and_snaps_to_his_next_game():
+    from datetime import date
+
+    from agents.news_digest import return_day
+    # Live Dec 14: Barrett rested Monday (back Tuesday at the earliest), Toronto's next game is Wednesday.
+    sched = {"57": {"date": datetime(2026, 12, 16, 19, 30)}, "59": {"date": datetime(2026, 12, 18, 19, 30)}}
+    p = SimpleNamespace(expected_return_date=None, schedule=sched)
+    rest = NewsItem(datetime(2026, 12, 14, 12, 52), "Resting Monday",
+                    "Barrett (hamstring injury management) has been ruled out for Monday's game against the Hornets.")
+    stale = NewsItem(datetime(2026, 12, 7, 10), "Out", "His next chance to suit up will come Thursday.")
+    now = datetime(2026, 12, 14, 23)
+    assert return_day(p, [rest, stale], now) == "2026-12-16"
+    assert return_day(p, [stale], now) is None              # Dec 10 passed: no current return day
+    p.expected_return_date = date(2026, 12, 18)
+    assert return_day(p, [rest], now) == "2026-12-18"

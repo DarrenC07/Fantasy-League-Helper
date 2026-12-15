@@ -1,0 +1,16 @@
+# Copy your .env (ESPN cookies, Discord webhook) and league.toml next to the repo first; neither is in git.
+# Before the first start, copy the PC's cache/ and reports/ into ./cache and ./reports so the host doesn't
+# replay old league moves (state files seed quietly when missing, so a fresh start is safe too, just quiet).
+services:
+  helper:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    env_file: ../.env
+    environment:
+      TZ: America/New_York          # must match league.toml's timezone (the scheduler refuses to start otherwise)
+    volumes:
+      - ../cache:/app/cache
+      - ../reports:/app/reports
+      - ../league.toml:/app/league.toml:ro

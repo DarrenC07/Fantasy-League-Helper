@@ -38,6 +38,15 @@ RETURN_CUE = re.compile(
 MONTH_DAY = re.compile(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})\b",
                        re.IGNORECASE)
 WEEKDAY = re.compile(r"\b(" + "|".join(WEEKDAYS) + r")\b", re.IGNORECASE)
+# One-game absences, only with a rest-type reason (rest, injury management, a back-to-back): "ruled out for Monday's game", "Resting Monday".
+# The earliest return is the day after that game; multi-week wording never counts as a one-game absence.
+ONE_GAME_OUT = re.compile(
+    r"\b(ruled out|(is|be|been|remains?) out|will (sit|miss)|sit(s|ting)? out|held out|rest(s|ing)?|"
+    r"won'?t play|will not play|not play)\b[^.]{0,40}?\b(" + "|".join(WEEKDAYS) + r")\b", re.IGNORECASE)
+REST_CUE = re.compile(r"\b(rest(s|ing|ed)?|injury management|load management|maintenance|back-to-back|"
+                      r"personal reasons|day off)\b", re.IGNORECASE)
+LONG_ABSENCE = re.compile(r"\b(weeks?|months?|indefinitely|surgery|season|extended|several games|multiple games|"
+                          r"week-to-week)\b", re.IGNORECASE)
 
 
 def parse_return_date(text: str, published: date) -> date | None:
@@ -61,19 +70,47 @@ def parse_return_date(text: str, published: date) -> date | None:
         for wd in WEEKDAY.findall(sent):
             ahead = (WEEKDAYS.index(wd.lower()) - published.weekday()) % 7
             found.append(published + timedelta(days=ahead))
+    if REST_CUE.search(text) and not LONG_ABSENCE.search(text):
+        for m in ONE_GAME_OUT.finditer(text.replace("\u2019", "'")):
+            ahead = (WEEKDAYS.index(m.group(m.lastindex).lower()) - published.weekday()) % 7
+            found.append(published + timedelta(days=ahead + 1))   # back the day after that game, at the earliest
     future = [d for d in found if d >= published]
     return min(future) if future else None
 
 
-def return_news(player, now: datetime, days: int = 14) -> tuple[date | None, str]:
-    """(return day from the newest item that names one, that item as one line)."""
-    from agents.news_monitor import recent_news
-    for i in recent_news(player, days=days, now=now):
+def next_return(items, now: datetime, espn: date | None = None, days: int = 14) -> tuple[date | None, str]:
+    """(return day still ahead, the line behind it). ESPN's expectedReturnDate wins while it is ahead; else
+    the NEWEST news item naming a day that hasn't passed. A day that already passed is stale (he may have
+    played since, then sat again: Barrett's Dec 7 "next chance Thursday" was still picked on Dec 14), so it
+    is skipped and only mentioned when nothing newer names a day. `items`: NewsItems, newest first."""
+    today = now.date()
+    stale = None
+    for i in items:
         d = parse_return_date(i.headline + ". " + i.story, i.published.date())
-        if d:
-            text = i.story if len(i.story) > len(i.headline) else i.headline
+        if not d:
+            continue
+        text = i.story if len(i.story) > len(i.headline) else i.headline
+        if i.headline and i.headline not in text:
+            text = f"{i.headline.rstrip(' .')}. {text}"
+        if d >= today:
+            if espn and espn >= today:
+                return espn, f"ESPN expects him back {espn:%a %b %d}; news {i.published:%b %d}: {text[:200]}"
             return d, f"{i.published:%b %d}: {text[:220]}"
+        stale = stale or (d, i)
+    if espn and espn >= today:
+        return espn, f"ESPN expects him back {espn:%a %b %d} (no news names a day)"
+    if stale:
+        d, i = stale
+        return None, (f"news return day {d:%a %b %d} has passed ({i.published:%b %d} item) and nothing newer names "
+                      f"one: date unknown")
     return None, f"no return date in news ({days} days)"
+
+
+def return_news(player, now: datetime, days: int = 14) -> tuple[date | None, str]:
+    """(return day still ahead, its line) for a Player fetched with include_news=True (see next_return)."""
+    from agents.news_monitor import recent_news
+    return next_return(recent_news(player, days=days, now=now), now,
+                       getattr(player, "expected_return_date", None), days)
 
 
 # ---------------- pure valuation (unit-tested) ----------------
@@ -144,9 +181,10 @@ class IRReport:
     drop_names: list[str] = field(default_factory=list)
 
 
-def _first_game_on_or_after(a: Asset, day: date) -> tuple[int | None, datetime | None]:
+def _first_game_on_or_after(a: Asset, day: date, now: datetime | None = None) -> tuple[int | None, datetime | None]:
+    """His first game on or after `day` that hasn't tipped yet (a tipped game can't be activated for)."""
     for p in sorted(a.games):
-        if a.games[p].date() >= day:
+        if a.games[p].date() >= day and (now is None or a.games[p] > now):
             return p, a.games[p]
     return None, None
 
@@ -190,7 +228,7 @@ def run_ir(league, team, year: int, win, now: datetime, scout=None, ir_slots: in
         ret_day, line = return_news(info[p.playerId], now) if p.playerId in info else (None, "no news fetched")
         start_day = now.date() if healthy else ret_day
         ret_asset = asset_from_player(p, year)
-        rp, tip = _first_game_on_or_after(ret_asset, start_day) if start_day else (None, None)
+        rp, tip = _first_game_on_or_after(ret_asset, start_day, now) if start_day else (None, None)
         entry = IREntry(p.name, v.injury, healthy, ret_day, rp, tip, line)
         rep.entries.append(entry)
         soon = healthy or (ret_day is not None and ret_day <= target_day + timedelta(days=RETURN_HORIZON_DAYS))

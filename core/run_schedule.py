@@ -46,6 +46,7 @@ class PlannedRun:
     until: datetime                 # no point running it after this
     period: int                     # the slate it belongs to
     tips: tuple[datetime, ...]      # the cluster (pre_lock) or the whole slate (post_final)
+    note: str = ""                  # RECOMPUTE: why the re-run was asked for (not part of the key)
 
     @property
     def key(self) -> str:
@@ -57,7 +58,7 @@ class PlannedRun:
             span = f"{self.tips[0]:%H:%M}" + (f"-{self.tips[-1]:%H:%M}" if self.tips[-1] != self.tips[0] else "")
             return f"Pre-lock re-check (tips {span} {tz_label()}, {len(self.tips)} game(s))"
         if self.kind == RECOMPUTE:
-            return "Re-run after your move (deferred by the alert poll)"
+            return f"Re-run: {self.note}" if self.note else "Re-run after your move (deferred by the alert poll)"
         return f"Post-final run (period {self.period} stats final)"
 
     def to_dict(self) -> dict:
@@ -168,6 +169,8 @@ class RunState:
     plan_built: str | None = None
     plan: list[dict] = field(default_factory=list)
     recompute_pending: bool = False                         # the alert poll deferred a re-run after a match
+    recompute_reason: str | None = None                     # ...or asked for one (a status change of ours)
+    last_posted: list[str] = field(default_factory=list)    # signature of the last run posted to Discord
 
     @classmethod
     def load(cls, cache_dir: Path = CACHE) -> "RunState":
@@ -198,13 +201,17 @@ def record_full_run(now: datetime, cache_dir: Path = CACHE) -> None:
     st = RunState.load(cache_dir)
     st.last_full = now.isoformat(timespec="seconds")
     st.recompute_pending = False
+    st.recompute_reason = None
     st.save(now, cache_dir)
 
 
-def set_recompute_pending(now: datetime, cache_dir: Path = CACHE) -> None:
-    """The alert poll had no time left for its re-run: the game-night due check does it next (own time limit)."""
+def set_recompute_pending(now: datetime, cache_dir: Path = CACHE, reason: str | None = None) -> None:
+    """The alert poll had no time left for its re-run, or saw something that changes the proposals (one of our
+    players' status): the game-night due check does the re-run next (own time limit). Reasons accumulate."""
     st = RunState.load(cache_dir)
     st.recompute_pending = True
+    if reason:
+        st.recompute_reason = f"{st.recompute_reason}; {reason}" if st.recompute_reason else reason
     st.save(now, cache_dir)
 
 

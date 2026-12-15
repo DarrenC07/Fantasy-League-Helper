@@ -62,6 +62,13 @@ class Asset:
         return self.fp * self.weight(period, ros)
 
 
+def playable(a: Asset, period: int, now_by_period: dict[int, datetime]) -> bool:
+    """He has a game that period, can play for us by then, and it hasn't tipped yet (a tipped game is locked:
+    an add made now can't score in it)."""
+    tip = a.games.get(period)
+    return tip is not None and period >= a.available_from and tip > now_by_period.get(period, datetime.min)
+
+
 def best_week(assets: list[Asset], periods: list[int], now_by_period: dict[int, datetime]) -> float:
     """Sum of best-lineup projected FP over the given periods."""
     return sum(optimize([a.candidate(p, now_by_period[p]) for a in assets]).projected for p in periods)
@@ -168,7 +175,7 @@ def evaluate(roster: list[Asset], pool: list[Asset], periods: list[int],
     base = best_week(roster, periods, now_by_period)
     moves = []
     for fa in pool:
-        add_games = sum(1 for p in periods if p in fa.games and p >= fa.available_from)
+        add_games = sum(1 for p in periods if playable(fa, p, now_by_period))
         if fa.fp <= 0 or add_games == 0:
             continue
         best = None
@@ -275,6 +282,18 @@ def acquisition_budget(league, team) -> tuple[int, int]:
     return used, int(per)
 
 
+def waiver_position(league, team) -> tuple[int | None, int]:
+    """(our waiverRank, number of teams), read live (1 = first claim). (None, n) if ESPN doesn't say."""
+    raw = league.espn_request.league_get(params={"view": "mTeam"})["teams"]
+    return next((t.get("waiverRank") for t in raw if t["id"] == team.team_id), None), len(raw)
+
+
+def claim_text(clears: datetime, keep: str, rank: int | None, teams: int, tz: str) -> str:
+    pos = f"; we're #{rank} of {teams} in waiver order" if rank else ""
+    return (f"Waiver claim, processes {clears:%a %b %d %H:%M} {tz}{pos}. If a team earlier in waiver order "
+            f"claims him we lose him (and keep {keep}).")
+
+
 def per_period_limit(per: float, days: int) -> int:
     """Matchup limit when ESPN's limit is per scoring period: per x the matchup's days (7 if unknown).
 
@@ -348,10 +367,52 @@ def add_drop_move(fa: Asset, drop_name: str, drop_id: int, waiver: bool, win, cl
                   "via": "waivers" if waiver else "free_agent"}, win, closes_at)
 
 
+def form_asset(a: Asset) -> Asset:
+    """The same asset valued on actual form only (season + L15, no ESPN prior). Status, availability and
+    role / rest multipliers carry over: only the per-game baseline changes."""
+    from dataclasses import replace
+
+    from core.projection import form_fp, per_game_fp
+    v = a.view
+    if v is None:
+        return a
+    base, form = per_game_fp(v), form_fp(v)
+    fp = 0.0 if not form else (a.fp * form / base if base > 0 else form)
+    return replace(a, fp=fp)
+
+
+def form_move(roster: list[Asset], m: Move, periods: list[int], now_by_period: dict[int, datetime], ros_from: int,
+              repl: "Replacement | None") -> Move:
+    """Move `m` re-valued on actual form for both sides (same drop, same days, same replacement level)."""
+    fa, dr = form_asset(m.add), form_asset(m.drop)
+    base = best_week([form_asset(x) for x in roster], periods, now_by_period)
+    trial = [form_asset(x) for x in roster if x.name != m.drop.name] + [fa]   # by name: callers rebuild rosters
+    return Move(fa, dr, best_week(trial, periods, now_by_period) - base, m.add_games,
+                ros_value(fa, ros_from), ros_value(dr, ros_from), m.ros_weight,
+                share_add=m.share_add, share_drop=m.share_drop, repl_add=m.repl_add, repl_drop=m.repl_drop,
+                repl_add_name=m.repl_add_name, repl_drop_name=m.repl_drop_name)
+
+
+def worth(m: Move, fm: Move | None) -> bool:
+    """The scout's bar. A stream must add MIN_WEEK_GAIN on the blended projection AND on actual form (a prior-heavy
+    add with a few weak games is not a stream), or the add must be a MIN_EDGE FP/G upgrade on both. Either way the
+    score (week + 0.5 x ROS) must stay positive on both. `fm` = form_move(); None = projection only."""
+    def ok(x: Move) -> bool:
+        return x.score > 0 and x.week_gain >= MIN_WEEK_GAIN
+    if m.score <= 0:
+        return False
+    if edge(m) >= MIN_EDGE and (fm is None or fm.score > 0):
+        return True
+    return ok(m) and (fm is None or ok(fm))
+
+
 def edge(m: Move) -> float:
     """Per-game upgrade that must hold on the blended projection AND on actual form (no prior)."""
     from core.projection import form_fp
-    return min(m.add.fp - m.drop.fp, (form_fp(m.add.view) or 0) - (form_fp(m.drop.view) or 0))
+
+    def form(a: Asset) -> float:
+        return (form_fp(a.view) or 0) if a.view is not None else a.fp
+    return min(m.add.fp - m.drop.fp, form(m.add) - form(m.drop))
 
 
 @dataclass
@@ -367,13 +428,15 @@ class ScoutReport:
     worth: list[Move] = field(default_factory=list)     # clears the bar
     top_streams: list[Move] = field(default_factory=list)  # best TOP_STREAMS by week gain, bar or not
     proposals: list = field(default_factory=list)       # Proposal for worth[:DETAIL]
+    now_by_period: dict = field(default_factory=dict)   # lock time per period (live day: now)
+    form: dict = field(default_factory=dict)            # id(move) -> the move re-valued on actual form
     ir_watch: list[tuple[str, str, str]] = field(default_factory=list)  # (name, status, latest line)
     lowest_active: list[Asset] = field(default_factory=list)
     replacement: Replacement | None = None              # shared with the IR agent
     pool: list[Asset] = field(default_factory=list, repr=False)  # FA/waiver assets (reused by the trade analyst)
 
     def days(self, a: Asset) -> str:
-        ps = [p for p in self.periods if p in a.games and p >= a.available_from]
+        ps = [p for p in self.periods if playable(a, p, self.now_by_period)]
         return " ".join(a.games[p].strftime("%a") for p in ps)
 
 
@@ -394,7 +457,14 @@ def run_scout(league, team, year: int, win, now: datetime, raw_pool=None) -> Sco
         rep.small = [m for m in moves if m.add.view.gp < MIN_GP]
         rep.streams = [m for m in moves if m.add.view.gp >= MIN_GP and m.score <= 0]
         rep.shown = [m for m in moves if m.add.view.gp >= MIN_GP and m.score > 0]
-        rep.worth = [m for m in rep.shown if m.week_gain >= MIN_WEEK_GAIN or edge(m) >= MIN_EDGE]
+        today = league.scoringPeriodId
+        rep.now_by_period = {p: (now if p == today else datetime.min) for p in rep.periods}
+        roster = roster_assets(team, year)
+        ros_from = (rep.periods[-1] if rep.periods else win.target_period) + 1
+        for m in rep.shown:
+            if m.week_gain >= MIN_WEEK_GAIN or edge(m) >= MIN_EDGE:   # projection bar first: form check costs time
+                rep.form[id(m)] = form_move(roster, m, rep.periods, rep.now_by_period, ros_from, rep.replacement)
+        rep.worth = [m for m in rep.shown if id(m) in rep.form and worth(m, rep.form[id(m)])]
         rep.top_streams = sorted((m for m in moves if m.add.view.gp >= MIN_GP),
                                  key=lambda m: -m.week_gain)[:TOP_STREAMS]
 
@@ -407,10 +477,16 @@ def run_scout(league, team, year: int, win, now: datetime, raw_pool=None) -> Sco
         got = league.player_info(playerId=list(ids), include_news=True)
         info = {p.playerId: p for p in (got if isinstance(got, list) else [got])}
 
+    rank = (None, 0)
+    if any(m.add.status == "WAIVERS" and m.add.clears for m in top):
+        try:
+            rank = waiver_position(league, team)
+        except Exception:  # noqa: BLE001 - the claim text just omits the position
+            pass
     for m in top:
-        fa, dr = m.add, m.drop
+        fa, dr, fm = m.add, m.drop, rep.form[id(m)]
         drop_id = by_name[dr.name].playerId
-        first_tip = min(fa.games[p] for p in rep.periods if p in fa.games and p >= fa.available_from)
+        first_tip = min(fa.games[p] for p in rep.periods if playable(fa, p, rep.now_by_period))
         waiver = fa.status == "WAIVERS" and fa.clears is not None
         checks = []
         for who, pid in (("Add", fa.player_id), ("Drop", drop_id)):
@@ -427,16 +503,16 @@ def run_scout(league, team, year: int, win, now: datetime, raw_pool=None) -> Sco
             kind="add_drop",
             move=add_drop_move(fa, dr.name, drop_id, waiver, win, closes),
             title=f"ADD {fa.name}, DROP {dr.name}",
-            why=f"{m.add_games} usable games ({rep.days(fa)}), expected {fa.fp:.1f} FP/G vs {dr.fp:.1f} for "
-                f"{dr.name}; edge {edge(m):+.1f} FP/G on projection and actual form."
+            why=f"{m.add_games} usable games ({rep.days(fa)}). Per game: {fa.fp:.1f} expected "
+                f"({fm.add.fp:.1f} on actual form) vs {dr.fp:.1f} ({fm.drop.fp:.1f}) for {dr.name}. This week "
+                f"{m.week_gain:+.1f} on the projection, {fm.week_gain:+.1f} on actual form; clears the bar on both."
                 + (f" ROS adjusted for {adj}." if adj else ""),
             week_fp=round(m.week_gain, 1), ros_fp=round(m.ros_delta),
             give_up=f"{dr.name}: {dv.fpg_season or 0:.1f} FP/G season, "
                     f"{'-' if dv.fpg_l15 is None else f'{dv.fpg_l15:.1f}'} L15; ROS cost {-m.drop_cost:+.0f} FP over "
                     f"replacement ({m.repl_drop_name or 'no compatible FA'}). Uses 1 of {limit - used} acquisitions.",
             closes_at=closes,
-            how=(f"Waiver claim, processes {fa.clears:%a %b %d %H:%M} {tz}. If a team earlier in waiver order "
-                 f"claims him we lose him (and keep {dr.name})." if waiver
+            how=(claim_text(fa.clears, dr.name, *rank, tz) if waiver
                  else f"Free-agent add (immediate). Do it before {first_tip:%a %b %d %H:%M} {tz}."),
             checks=checks,
         ))

@@ -73,14 +73,47 @@ class WeekProjection:
         return None
 
 
-def project_rest_of_week(team, year, periods, today, now):
-    """Projected FP still to come this matchup if the team plays its best lineup every day."""
+LIVE_GAME = timedelta(hours=2, minutes=15)   # tip to final buzzer, for the share of a live game still to play
+
+
+def remaining_share(tip: datetime, now: datetime) -> float:
+    """Share of a game still to be played: 1 at tip, 0 once it is (about) over. 0 before tip: an unstarted game
+    is an unlocked candidate, counted by the optimizer."""
+    if tip > now:
+        return 0.0
+    return max(0.0, 1.0 - (now - tip) / LIVE_GAME)
+
+
+def in_progress_fp(team, cands, period: int, now: datetime) -> float:
+    """Projected FP still to come from locked STARTERS whose game is in progress. ESPN's live score holds only
+    what they've scored so far; without this, a team with more players mid-game looked worse than it is
+    (the top-5 race swung ~165 FP in an hour on Dec 14)."""
+    from core.schedule import game_start
+    slots = set(current().starter_slots)
+    by_name = {c.name: c for c in cands}
+    total = 0.0
+    for p in team.roster:
+        c = by_name.get(p.name)
+        tip = game_start(p, period)
+        if c is None or not c.locked or tip is None or p.lineupSlot not in slots:
+            continue
+        total += c.value * remaining_share(tip, now)
+    return total
+
+
+def project_rest_of_week(team, year, periods, today, now, live_today: bool = False):
+    """Projected FP still to come this matchup if the team plays its best lineup every day (today: the unlocked
+    players' best lineup plus the unplayed share of the locked starters' live games). `live_today`: today isn't
+    in `periods` (every game has tipped, the window targets the next day) but its games may still be running."""
     total, per_day = 0.0, {}
+    if live_today and today not in periods:
+        total += in_progress_fp(team, team_candidates(team, year, today, now), today, now)
     for p in periods:
         cands = team_candidates(team, year, p, now if p == today else NEVER_LOCKED)
         best = optimize(cands)
-        per_day[p] = (best.projected, sum(1 for c in cands if c.value > 0 and not c.locked))
-        total += best.projected
+        live = in_progress_fp(team, cands, p, now) if p == today else 0.0
+        per_day[p] = (best.projected + live, sum(1 for c in cands if c.value > 0 and not c.locked))
+        total += best.projected + live
     return total, per_day
 
 
@@ -106,7 +139,7 @@ def week_projection(league, me, year: int, win, now: datetime) -> WeekProjection
             opp = b.away_team if b.home_team == me else b.home_team
     rows, my_days = [], {}
     for team in league.teams:
-        rest, days = project_rest_of_week(team, year, periods, today, now)
+        rest, days = project_rest_of_week(team, year, periods, today, now, live_today=win.phase == "all_tipped")
         rows.append((team, scores.get(team.team_id, 0.0), rest))
         if team == me:
             my_days = days
@@ -194,6 +227,14 @@ class Tx:
     msg_id: str = ""     # ESPN message id: unique per row, the key the live alerts remember
     team_id: int | None = None   # ESPN team ids: match our own moves on these, never on names
     to_id: int | None = None
+
+
+VERB = {"FA ADDED": "added", "WAIVER ADDED": "claimed off waivers", "DROPPED": "dropped", "TRADED": "traded"}
+
+
+def verb(t: Tx) -> str:
+    """Plain wording for a move ("added", "claimed off waivers") instead of ESPN's "FA ADDED"."""
+    return VERB.get(t.action, t.action.lower())
 
 
 def parse_topics(topics: list[dict], team_names: dict[int, str], player_names: dict[int, str]) -> list[Tx]:
@@ -369,9 +410,10 @@ def trade_flags(tr: Trade, values: dict[str, PlayerValue], earlier: list[Trade],
     return flags
 
 
-def handoff_flags(txs: list[Tx], me_name: str, since: datetime = datetime.min,
+def handoff_flags(txs: list[Tx], me_id: int, since: datetime = datetime.min,
                   values: dict[str, PlayerValue] | None = None) -> list[str]:
     """A drop followed by ANOTHER team adding the same player soon after (adds at or after `since`).
+    Our own moves are skipped by ESPN team id (`me_id`): team names change mid-season.
 
     With `values`, only players at HANDOFF_MIN_FPG+ expected FP/G count (dropping a fringe player that
     someone else grabs off waivers is normal).
@@ -382,7 +424,7 @@ def handoff_flags(txs: list[Tx], me_name: str, since: datetime = datetime.min,
         for a in txs:
             if (a.action in ("FA ADDED", "WAIVER ADDED") and a.player == d.player and a.team != d.team
                     and a.when >= since and timedelta(0) < a.when - d.when <= timedelta(hours=HANDOFF_HOURS)
-                    and me_name not in (a.team, d.team)):
+                    and me_id not in (a.team_id, d.team_id)):
                 v = values.get(d.player) if values is not None else None
                 if values is not None and (v is None or v.fpg < HANDOFF_MIN_FPG):
                     continue
@@ -497,7 +539,7 @@ def run_watch(league, me, year: int, now: datetime, week: WeekProjection | None 
         for tr in recent_trades:
             sides = assess(tr) if assess else None
             rep.trades.append((tr, trade_flags(tr, values, all_trades, txs, ranks, week, by_name, start, sides)))
-    rep.handoffs = handoff_flags(txs, me.team_name, cutoff, values)
+    rep.handoffs = handoff_flags(txs, me.team_id, cutoff, values)
 
     if week is not None:
         for h, a in week.pairs:

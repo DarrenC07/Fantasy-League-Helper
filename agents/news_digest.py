@@ -167,21 +167,54 @@ def status_changes(current: dict[int, tuple[str, str, str | None]], snapshot: di
                      "passed_seen": sorted(passed_seen)[-500:]}
 
 
+def status_actions(changes: list[dict], groups: dict, ir_ids: set, ir_slots: int) -> tuple[list[str], str | None]:
+    """What our players' status changes mean for us. Returns (loud Discord lines, re-run reason or None).
+
+    - our IR player no longer OUT: illegal on IR; with the IR roster lock ON, ESPN blocks EVERY add until he
+      is activated (or dropped). Loud line + re-run (activation options with ids).
+    - our active player changes status (ruled OUT, upgraded, ...): today's lineup and the IR options change ->
+      re-run; newly OUT also says whether an IR slot is open.
+    - our IR player still OUT-like: nothing (the report lists it)."""
+    lines, reasons = [], []
+    for c in changes:
+        if c.get("kind") != "status" or groups.get(c["pid"]) != "ours":
+            continue
+        name, old, new = c["name"], c["old"], c["new"]
+        if c["pid"] in ir_ids:
+            if new not in OUT_LIKE:
+                lines.append(f"!! **IR LOCK**: {name} is {new} on our IR (no longer OUT). ESPN blocks EVERY add until "
+                             f"he is activated or dropped. Activation options with ids follow in the re-run.")
+                reasons.append(f"{name} {new} on IR")
+            continue
+        if new in OUT_LIKE and old not in OUT_LIKE:
+            free = ir_slots - len(ir_ids)
+            lines.append(f"!! {name} is now {new}: IR-eligible ({'an IR slot is open' if free > 0 else 'IR is full'}"
+                         f", {len(ir_ids)}/{ir_slots} used). Lineup and IR options follow in the re-run.")
+        reasons.append(f"{name} {old} -> {new}")
+    return lines, "; ".join(reasons) or None
+
+
 def _md(iso: str) -> str:
     return datetime.fromisoformat(iso).strftime("%b %d")
 
 
-def return_day(player, items) -> str | None:
-    """ESPN's expectedReturnDate, else the newest news item naming a return day (ISO)."""
-    from agents.ir_options import parse_return_date
-    d = getattr(player, "expected_return_date", None)
-    if d:
-        return d.isoformat()
-    for i in items:
-        r = parse_return_date(f"{i.headline}. {i.story}", i.published.date())
-        if r:
-            return r.isoformat()
-    return None
+def return_day(player, items, now: datetime | None = None) -> str | None:
+    """His return day (ISO), snapped to his next actual game: ESPN's expectedReturnDate while it is ahead, else the
+    newest news item naming a day that hasn't passed (ir_options.next_return, the IR agent's rule). Snapping
+    matters: "rested Monday" -> back Tuesday, but with no game Tuesday a later day isn't a pushed-back return."""
+    from agents.ir_options import next_return
+    if now is None:   # judge "passed" against the news itself when no clock is given (pure callers, tests)
+        stamps = [i.published for i in items]
+        now = min(stamps) if stamps else datetime.min
+    d, _ = next_return(items, now, getattr(player, "expected_return_date", None))
+    return next_game_day(player, d).isoformat() if d else None
+
+
+def next_game_day(player, d):
+    """First day on or after `d` his team plays (his ESPN schedule), else `d`."""
+    days = sorted(g["date"].date() for g in (getattr(player, "schedule", None) or {}).values()
+                  if isinstance(g, dict) and isinstance(g.get("date"), datetime))
+    return next((x for x in days if x >= d), d)
 
 
 def feed_mismatch(w: WatchPlayer, web_items, now: datetime) -> object | None:
@@ -358,7 +391,7 @@ def run_news(league, me, opp, fas, now: datetime, channel: str, cache_dir: Path 
     for w in watch:
         src = info.get(w.pid) or rosters.get(w.pid)
         if src is not None and w.pid is not None:
-            cur_status[w.pid] = (w.name, getattr(src, "injuryStatus", None), return_day(src, news.get(w.pid, [])))
+            cur_status[w.pid] = (w.name, getattr(src, "injuryStatus", None), return_day(src, news.get(w.pid, []), now))
     st_changes, st_snap = status_changes(cur_status, _load(cache_dir, STATUS_FILE, None), now)
     _save(cache_dir, STATUS_FILE, st_snap)
 

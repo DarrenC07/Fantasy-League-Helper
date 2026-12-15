@@ -1,0 +1,14 @@
+# Never in an image: secrets, private notes, personal data, local state.
+.env
+.env.*
+CLAUDE.local.md
+docs/private/
+rules/
+league.toml
+leak_names.txt
+cache/
+reports/
+.venv/
+.git/
+**/__pycache__/
+.pytest_cache/

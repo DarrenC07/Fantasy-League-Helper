@@ -119,3 +119,60 @@ def test_no_replacement_means_raw_ros():
     roster = [a("r", 10, [52, 60])]
     m = evaluate(roster, [a("x", 20, [52, 60, 61], "FREEAGENT")], [52], {52: PAST}, 56)[0]
     assert m.ros_delta == m.ros_add - m.ros_drop
+
+
+# ---------------- live day + actual form (Dec 14: Kevin Porter Jr. over Kuminga at 21:15) ----------------
+
+def _view(name, gp, season, l15, proj):
+    from core.models import PlayerView
+    return PlayerView(name, "X", "PG", ["PG"], "BE", "ACTIVE", gp, 30.0, season, None, l15, None, proj, None, None)
+
+
+def test_tipped_game_does_not_count_as_usable():
+    from agents.waiver_scout import playable
+    live = datetime(2026, 12, 14, 21, 15)
+    fa = Asset("fa", UT, 25, {56: datetime(2026, 12, 14, 19), 57: datetime(2026, 12, 15, 19)}, status="FREEAGENT")
+    nbp = {56: live, 57: datetime.min}
+    assert [p for p in (56, 57) if playable(fa, p, nbp)] == [57]
+    roster = [a(f"r{i}", 20, [52]) for i in range(3)]
+    m = evaluate(roster, [fa], [56, 57], nbp, 58)[0]
+    assert m.add_games == 1
+
+
+def test_stream_must_also_clear_the_bar_on_actual_form():
+    from agents.waiver_scout import form_move, worth
+    # Prior-heavy add: 5 GP, ESPN projects 33 but he has produced 17.6; the drop produces 27.4.
+    add = Asset("kpj", UT, 25.4, {54: TIP, 55: TIP, 56: TIP}, status="FREEAGENT",
+                view=_view("kpj", 5, 17.6, 17.6, 33.0))
+    # Live numbers: the add has 3 games left, Kuminga 2; nine 30-FP starters play every day (one open slot).
+    drop = Asset("kuminga", UT, 26.4, {54: TIP, 56: TIP}, view=_view("kuminga", 25, 27.4, 27.4, 26.0))
+    roster = [drop] + [a(f"r{i}", 30, [54, 55, 56]) for i in range(9)]
+    nbp = {54: PAST, 55: PAST, 56: PAST}
+    m = evaluate(roster, [add], [54, 55, 56], nbp, 60)[0]
+    assert m.drop.name == "kuminga" and round(m.week_gain, 1) == 23.4   # 3 x 25.4 - 2 x 26.4: looks like a stream
+    fm = form_move(roster, m, [54, 55, 56], nbp, 60, None)
+    assert fm.week_gain < 0                       # ~3 x 17.6 - 2 x 27.4 on what they have produced
+    assert worth(m, None) and not worth(m, fm)    # ...but not on what he has actually produced
+    good = Asset("real", UT, 25.0, {54: TIP, 55: TIP, 56: TIP}, status="FREEAGENT",
+                 view=_view("real", 20, 25.0, 25.0, 24.0))
+    m2 = evaluate(roster, [good], [54, 55, 56], nbp, 60)[0]
+    assert worth(m2, form_move(roster, m2, [54, 55, 56], nbp, 60, None))
+
+
+def test_form_move_drops_by_name_when_the_roster_was_rebuilt():
+    from dataclasses import replace
+
+    from agents.waiver_scout import form_move
+    add = Asset("a", UT, 25.0, {54: TIP}, status="FREEAGENT", view=_view("a", 20, 25.0, 25.0, 25.0))
+    drop = Asset("d", UT, 20.0, {54: TIP}, view=_view("d", 20, 20.0, 20.0, 20.0))
+    roster = [drop] + [a(f"r{i}", 30, [54]) for i in range(9)]
+    m = evaluate(roster, [add], [54], {54: PAST}, 60)[0]
+    rebuilt = [replace(x) for x in roster]          # same players, new objects (run_scout rebuilds the roster)
+    assert m.week_gain == 5 and form_move(rebuilt, m, [54], {54: PAST}, 60, None).week_gain == 5
+
+
+def test_claim_text_shows_our_live_waiver_position():
+    from agents.waiver_scout import claim_text
+    t = claim_text(datetime(2026, 12, 16, 3), "Charles Bassey", 8, 10, "ET")
+    assert "processes Wed Dec 16 03:00 ET; we're #8 of 10 in waiver order" in t and "keep Charles Bassey" in t
+    assert "we're" not in claim_text(datetime(2026, 12, 16, 3), "X", None, 10, "ET")
