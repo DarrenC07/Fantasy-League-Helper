@@ -31,6 +31,7 @@ PUBLIC_SEASON = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/fba/seasons
 SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={d:%Y%m%d}"
 HTTP_UA = "Mozilla/5.0 (compatible; fantasy-league-helper)"
 PAUSE_S = 0.15              # between public-API calls
+COMMIT_EVERY = 20           # long loops commit in batches: the 5-min recorder tick must never wait on a backfill
 WEB_NEWS_FILE = ROOT / "cache" / "web_news.json"
 STATUS_FILE = ROOT / "cache" / "status.json"
 
@@ -157,7 +158,7 @@ def sync_schedule(con, league) -> int:
 
 def sync_scoreboard(con, days: list[date], pause: float = PAUSE_S, get=http_json, log=print) -> int:
     n = 0
-    for d in days:
+    for i, d in enumerate(days):
         try:
             rows = ep.scoreboard_rows(get(SCOREBOARD.format(d=d)))
         except Exception as e:  # noqa: BLE001 - one bad day must not stop a backfill
@@ -173,6 +174,8 @@ def sync_scoreboard(con, days: list[date], pause: float = PAUSE_S, get=http_json
                         (r["game_id"], r["season"], r["date"], store.iso(r["tip"]), r["home_id"], r["away_id"],
                          r["home_score"], r["away_score"], r["status"], r["season_type"]))
             n += 1
+        if i % COMMIT_EVERY == COMMIT_EVERY - 1:
+            con.commit()
         if pause:
             time.sleep(pause)
     con.commit()
@@ -198,7 +201,7 @@ def sync_lineups(con, league, periods: list[int]) -> int:
         r = league.espn_request.league_get(params={"view": "mRoster", "scoringPeriodId": p})
         n += store.upsert(con, "fantasy_lineups", ep.lineup_rows(r, league.year, p),
                           ("season", "period", "team_id", "player_id"))
-    con.commit()
+        con.commit()
     return n
 
 
@@ -235,13 +238,15 @@ def sync_standings(con, league, snap_id: int) -> int:
 def sync_espn_news(con, league, players: list[tuple[int, str]], now: datetime, pause: float = 0.0) -> tuple[int, int]:
     """ESPN news + the prop lines it ships with, one request per player. Returns (news rows, prop rows)."""
     nn = npp = 0
-    for pid, name in players:
+    for i, (pid, name) in enumerate(players):
         try:
             payload = league.espn_request.get_player_news(pid)
         except Exception:  # noqa: BLE001 - one player's news failing is not worth a failed run
             continue
         nn += store.insert_ignore(con, "news", ep.espn_news_rows(payload, pid, name, now))
         npp += store.insert_ignore(con, "player_props", ep.prop_rows(payload, pid, now))
+        if i % COMMIT_EVERY == COMMIT_EVERY - 1:
+            con.commit()
         if pause:
             time.sleep(pause)
     con.commit()
