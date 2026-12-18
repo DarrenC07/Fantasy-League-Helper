@@ -290,6 +290,30 @@ can drive the system. Two ways are provided:
 State a host must carry: `cache/` (seen ids, snapshots, run state), `reports/` (proposals and the decision
 log), `.env` and `league.toml`. None of them is in git or in the image; they are mounted.
 
+## Engine rebuild: data foundation
+
+The valuation code above grew agent by agent, with hand-set constants that were never checked against outcomes.
+A replacement engine (`engine/`) is being built from measured data, one phase at a time; the agents keep running
+until each new piece beats the piece it replaces. The first phase is the data it learns from.
+
+- **Store**: one SQLite file, `cache/engine.db` (`engine/store.py`). Every write is an upsert keyed on ESPN's own
+  ids, so a backfill or a recorder run can repeat without duplicating rows. Stat lines are stored by stat name and
+  scored at read time under the league's current rules; no fantasy points are frozen in, except ESPN's own
+  per-game total, kept as a cross-check (our scoring matched it on every game of the current season).
+- **Backfill** (`engine/backfill.py`, `scripts/backfill.py`): per-game box scores for four seasons (the league
+  endpoint serves this season and last; ESPN's public season endpoint serves older ones), NBA results from ESPN's
+  public scoreboard, every fantasy team's slots for every past scoring period, the whole league activity feed,
+  matchup scores per day, and news. A team's daily points equal the box-score points of the players in its
+  starting slots on every team-day checked, so lineups can be replayed exactly.
+- **Recorder** (`engine/recorder.py`): ESPN doesn't keep history of injury tags, expected return dates, ownership
+  or its projections, so they can only be learned from the day recording starts. Twice per game day, idempotent:
+  a pre-lock snapshot 75 minutes before the first tip (tags and player prop lines as they stood when lineups were
+  set) and a post-final snapshot once `decision_window()` says the day's stats are final (box scores, lineups,
+  feed, scores, standings, news). Tag changes between snapshots become dated events. The five-minute game-night
+  check ticks it; the plan is cached, so the check loads the league only to rebuild the plan or to record.
+- **News** from ESPN, RotoWire and NBC keeps one row per source item (headline and a short summary only); a later
+  copy of the same story from another source points at the first report, so "first known at" is measurable.
+
 ## Design choices
 
 - **Proposals are the only output that asks for action.** Each one has a stable id: a short SHA-256 of
@@ -311,5 +335,6 @@ log), `.env` and `league.toml`. None of them is in git or in the image; they are
 
 ## What's next
 
-- **Advice performance**: score taken and not-taken proposals against what the players actually did.
-- **Backtesting**: score past proposals against what happened, and learn weights that are hand-set today.
+- **Engine rebuild, next phases**: a walk-forward backtest harness (only data known before each tip-off), one
+  per-player per-game outlook (chance of playing, minutes, points per minute, a range), then lineup, add/drop and
+  trade decisions measured in replay against actual choices, and the cutover from the agents.

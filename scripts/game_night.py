@@ -5,6 +5,9 @@
   python scripts/game_night.py --run pre_lock --dry-run     # one run of that type now: no Discord, no decisions,
   python scripts/game_night.py --run post_final --dry-run   #   report written to a temp folder, state untouched
 
+Every due check also ticks the engine's recorder (engine/recorder.py): once per game day a pre-lock snapshot
+(75 min before the first tip) and a post-final snapshot (once the slate's stats are final) go to cache/engine.db.
+
 Each run is the daily flow (`orchestrator.run_tracked`): action tracking first, then every agent, then the report
 (reports/YYYY-MM-DD.md + .proposals.json) and a Discord post. When the alert poll matched a move but had no
 time left to re-run the agents (cache/game_nights.json `recompute_pending`), the next due check does that re-run. It proposes only: nothing executes unattended and
@@ -106,6 +109,26 @@ def main() -> int:
     a = ap.parse_args()
     now = datetime.now()
     session: dict = {}
+    rc = due_check(a, now, session)
+    if not (a.plan or a.run or a.dry_run):
+        record_tick(session)
+    return rc
+
+
+def record_tick(session: dict) -> None:
+    """The engine's recorder (engine/recorder.py): post-final and pre-lock snapshots of injury tags, return dates,
+    % rostered, ESPN projections, news and box scores into cache/engine.db. Never sinks the game-night run."""
+    try:
+        from engine import recorder, store
+        with store.opened() as con:
+            recorder.tick(con, datetime.now(), lambda: load(load_config(), session)[0])
+    except NETWORK_ERRORS as e:
+        print(f"{datetime.now():%a %H:%M} recorder: network error ({type(e).__name__}); retrying at the next check.")
+    except Exception as e:  # noqa: BLE001 - the recorder must never break the scheduled runs
+        print(f"{datetime.now():%a %H:%M} recorder failed: {type(e).__name__}: {e}")
+
+
+def due_check(a, now: datetime, session: dict) -> int:
     try:
         cfg = load_config()
         st = RunState.load()
