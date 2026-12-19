@@ -165,7 +165,7 @@ def record(con, league, due: Due, now: datetime, log=print) -> dict | None:
     con.commit()
     run = store.start_run(con, f"record:{due.kind}:{due.period}", now)
     out: dict = {"kind": due.kind, "period": due.period}
-    store.save_scoring(con, current().scoring, now, current().starter_slots)       # the rules as ESPN served them today (for replays)
+    store.save_scoring(con, current().scoring, now, current().starter_slots, store.league_shape(current()))       # the rules as ESPN served them today (for replays)
     try:
         pool = bf.fetch_pool(league)
         if due.kind == POST_FINAL:

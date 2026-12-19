@@ -416,3 +416,15 @@ def test_timed_recompute_records_a_full_run(tmp_path, monkeypatch):
                                                     None, reports, cache, can_recompute=lambda: True)
     assert daily is not None and rep.recompute_s is not None and not rep.deferred
     assert RunState.load(cache).last_full_at() == when
+
+
+def test_engine_shapes_add_only_activate_only_and_ir_add():
+    add_only = prop("add_drop", {"add": NAMES[1], "add_id": 1, "via": "free_agent"})
+    act = prop("ir", {"action": "activate", "activate": NAMES[9], "activate_id": 9})
+    ir_add = prop("ir", {"action": "ir_add", "to_ir": NAMES[4], "to_ir_id": 4, "add": NAMES[5], "add_id": 5})
+    when = T0 + timedelta(hours=2)
+    ts = [topic(when, fa_add(1)), topic(when, moved(9, "IR", "BE"), period=52),
+          topic(when, moved(4, "PF", "IR"), fa_add(5), period=52)]
+    rep = run(opened(add_only, act, ir_add), ts, when + timedelta(minutes=5))
+    assert decisions(rep) == {add_only.id: "taken", act.id: "taken", ir_add.id: "taken"}
+    assert 5 in footprint(ir_add).joins

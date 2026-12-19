@@ -49,7 +49,7 @@ def main() -> int:
             from core.espn_client import get_league_retry
             from core.league_settings import current
             get_league_retry(load_config(), attempts=3, wait_s=20)
-            store.save_scoring(con, current().scoring, now, current().starter_slots)
+            store.save_scoring(con, current().scoring, now, current().starter_slots, store.league_shape(current()))
         scoring = store.load_scoring(con)
         if not scoring:
             print("No league scoring in the store yet: run with --live (or let the recorder take a snapshot).")

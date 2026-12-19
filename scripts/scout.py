@@ -1,5 +1,8 @@
 """Waiver / streaming scout report. Read-only: formats agents.waiver_scout.run_scout output.
 
+  python scripts/scout.py            # the current scout (agents/waiver_scout.py)
+  python scripts/scout.py --engine   # the rebuilt engine's add/drop + IR moves (engine/moves.py), side by side
+
 Every proposal is double-checked against the player's actual game log under our scoring
 (consistency, not PPG) and his recent news before it is shown.
 """
@@ -16,6 +19,37 @@ from core.league_settings import tz_label  # noqa: E402
 from core.espn_client import ESPNAuthError, get_league, get_my_team  # noqa: E402
 from core.timing import decision_window  # noqa: E402
 
+def engine_report(league, me, win, now) -> None:
+    """The engine's moves (engine/moves.py): ROS weight, acquisitions, ranked moves and proposals."""
+    from engine import store
+    from engine.moves import plan_live
+    with store.opened() as con:
+        plan = plan_live(con, league, me, win, now)
+    r = plan.result
+    print(f"\n== Engine moves for period {plan.target_period} ({plan.day}) through {plan.days[-1]}, stats through "
+          f"{plan.stats_through} ==")
+    print(f"ROS weight {plan.ros_w:.2f} ({plan.ros_label}); acquisitions "
+          + (f"{plan.acq[0]} of {plan.acq[1]} used" if plan.acq else "unlimited")
+          + f"; best-lineup expected FP this matchup {r.base_week:.1f}")
+    for h in r.healthy_on_ir:
+        print(f"  HEALTHY ON IR: {h.name} ({h.tag}) - the IR lock blocks adds until he is activated")
+    print(f"{'add':<22}{'drop / to IR':<22}{'score':>7}{'week':>7}{'ROS+':>7}{'ROS-':>7}{'games':>6}")
+    for m in r.best_by_add[:10]:
+        out = m.drop or m.to_ir
+        print(f"{m.add.name[:21]:<22}{(out.name if out else '(open spot)')[:21]:<22}{m.score:>7.1f}{m.week_gain:>7.1f}"
+              f"{m.ros_add:>7.0f}{m.drop_cost:>7.0f}{m.add_games:>6}" + ("" if m in r.moves else "  (below bar)"))
+    props = plan.proposals()
+    for i, p in enumerate(props, 1):
+        print(f"--- Engine proposal {i} [{p.id}]: {p.title} ---")
+        print(f"  How: {p.how}")
+        print(f"  Why: {p.why}")
+        print(f"  We give up: {p.give_up}")
+        for c in p.checks:
+            print(f"  check: {c}")
+    if not props:
+        print("No engine move clears the bar this window.")
+
+
 def main() -> int:
     try:
         cfg = load_config()
@@ -29,6 +63,10 @@ def main() -> int:
     win = decision_window(league, now)
     print(f"Waiver/streaming scout - {me.team_name} - {now:%a %b %d %H:%M} {tz_label()}")
     print(win.describe(now))
+    if "--engine" in sys.argv:
+        engine_report(league, me, win, now)
+        print("\nNo changes were made. Nothing executes without your explicit approval.")
+        return 0
     rep = run_scout(league, me, cfg.year, win, now)
     for line in scout_summary_lines(rep):
         print(line)

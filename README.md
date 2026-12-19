@@ -141,6 +141,8 @@ python scripts/record.py --plan                          # the recorder's snapsh
 python scripts/backtest.py                               # walk-forward backtest of the engine's models + scoreboard page
 python scripts/replay.py --live                          # past days re-decided by the engine vs actual lineups + hindsight
 python scripts/lineup.py --engine                        # the rebuilt engine's lineup for the decision window's day
+python scripts/move_replay.py --live                     # past weeks' add/drops re-decided by the engine vs actual moves
+python scripts/scout.py --engine                         # the rebuilt engine's add/drop and IR moves, side by side
 ```
 
 Scheduling on Windows: `scripts/run_daily.cmd` is set up as a daily 8 AM task, `scripts/install_alerts_task.ps1` creates the 5-minute alerts task, and `scripts/install_game_night_task.ps1` creates the 5-minute due check for the post-final run and the pre-lock re-checks. `scripts/install_wake_task.ps1` (optional) wakes a sleeping PC once a night for the post-final run.
@@ -176,7 +178,9 @@ I built this with Claude Code as an AI pair programmer. I set the requirements a
       trend, star-teammate-out split, return ramp, a range learned from its own errors), kept factor by factor
 - [x] Engine rebuild, phase D: P(plays) (injury tags + an absence-streak table measured on past seasons) and a
       daily lineup optimizer on the engine's outlook, replayed on every past team-day vs actual and hindsight lineups
-- [ ] Engine rebuild: add-drop / IR / trade decisions measured in replay, then cutover
+- [x] Engine rebuild, phase E (part 1): add/drop and IR moves on the outlook (lineup-aware week gain, value over
+      replacement, drops at full weight, IR before any drop, protected players), replayed week by week vs actual moves
+- [ ] Engine rebuild: rolled holdout check, trades with an acceptance check, then cutover
 
 ## License
 

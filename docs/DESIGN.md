@@ -415,6 +415,44 @@ into a daily lineup. Expected FP for a slot = P(plays) x projected FP if he play
   projection (vs the season average) were each within noise of the alternatives on this sample (62 contested
   team-days).
 
+## Engine rebuild: add/drop and IR
+
+`engine/moves.py` values roster moves on the same per-game outlook as the lineup, and `engine/move_replay.py`
+replays them on past weeks.
+
+- **Week**: the lineup-aware gain over the rest of the matchup. Each remaining day the best lineup is solved with
+  and without the move, so an add on a day when every slot already holds a better player counts for nothing. A
+  waiver claim counts from the day it clears, and the player it drops keeps playing until then.
+- **Rest of season**: value over replacement. A player's per-game value = long-run P(plays) x projected FP;
+  replacement = the best free agent sharing a base position (an immediate add with enough games). ROS value = his
+  remaining team games x his margin over that level (from the return date when he is OUT).
+  score = week gain + ROS weight x the add's ROS value - 1.0 x the drop's ROS value. The drop counts at full weight
+  because a dropped player above replacement is claimed and gone; the add's future is uncertain. The ROS weight
+  follows the standings: 0.15 within a week of the playoff cut line or below it, 0.40 two weeks or more clear, else
+  0.25.
+- **Rules**: an OUT player goes to IR before anyone is dropped when an IR slot is open; a player 3+ FP/G (actual,
+  this season) above the best free agent at his positions, or with fewer than 3 games this season, is never
+  proposed as a drop unless he is out for the season; a player on IR who is no longer OUT blocks every add under
+  ESPN's IR lock, so he is flagged first (swap with an OUT player, else activate and drop the cheapest). A free
+  agent with an absence streak keeps that streak's P(plays) in his ROS value (an unknown injury is the add's risk).
+  Every proposal shows each player's actual season form next to the projection and flags a gap over 20%.
+- **Hot streaks**: tested on the season's adds across the league. Managers do add players after hot streaks and
+  those players do regress, but the projection already keeps only about a sixth of a short streak, close to what
+  held up afterwards; the bias on the hottest adds was within noise. No discount.
+- **Replay**: each team-week replayed from Monday's roster on three paths: hold (no moves), the manager's actual
+  rosters, and the engine making its own best move each day before the first tip (one add a day at most). IR slot
+  changes follow the manager on every path, so only adds and drops differ. Every path is scored with the
+  hindsight-best lineup on the actual box scores: week gain over hold, plus the end-of-week roster held for the
+  next 14 days (never past the evaluation split). 90% intervals, team-weeks resampled.
+- **Results** (70 validation team-weeks, all teams): the engine's moves gained about +101 FP per team-week over
+  holding the roster, against +56 for the managers' actual moves (difference +45, interval -2 to +87), with 2.8
+  adds per team-week vs 2.3. Most of the margin comes from teams that stopped managing; on active teams the
+  difference is +15 and within noise, and a careful manager's few news-driven adds can beat it clearly. A move must
+  score above 20 (no bar: 4.3 adds a week for about 19 FP less per team-week). Replacement at the 3rd or 5th best
+  free agent, symmetric drop weight, a fixed ROS weight, a minimum per-game edge, a direct add-vs-drop ROS
+  comparison, capping a free agent's ROS at his actual form and leaving teammates' absences out of ROS were all
+  within noise or worse.
+
 ## Design choices
 
 - **Proposals are the only output that asks for action.** Each one has a stable id: a short SHA-256 of
@@ -436,6 +474,6 @@ into a daily lineup. Expected FP for a slot = P(plays) x projected FP if he play
 
 ## What's next
 
-- **Engine rebuild, next phases**: add/drop + IR and trade decisions on the outlook, measured in replay against
-  actual choices; P(plays) priors refit from recorded injury tags as days accumulate; then the cutover from the
-  agents.
+- **Engine rebuild, next phases**: the rolled-forward holdout for the projection and the move replay; trade
+  decisions on the outlook with an acceptance check; P(plays) priors refit from recorded injury tags as days
+  accumulate; then the cutover from the agents.

@@ -36,7 +36,7 @@ def collect(con, split: dict | None = None, holdout_opened: dict | None = None, 
            for r in rows]
     return {"built": (now or datetime.now()).isoformat(timespec="minutes"), "models": order,
             "latest": list(latest.values()), "log": log, "split": split or {}, "holdout_opened": holdout_opened or {},
-            "targets": TARGETS, "replay": collect_replays(con)}
+            "targets": TARGETS, "replay": collect_replays(con), "moves": collect_move_replays(con)}
 
 
 def collect_replays(con) -> dict:
@@ -55,6 +55,26 @@ def collect_replays(con) -> dict:
     log = [{k: r[k] for k in ("rp_id", "at", "label", "policy", "part", "teams", "n_team_days", "note")}
            | {"fp": r["metrics"].get("fp"), "vs_actual": r["metrics"].get("vs_actual"),
               "vs_base": r["metrics"].get("vs_base"), "right_pct": r["metrics"].get("right_pct")}
+           for r in rows if r["policy"] != "actual"]
+    return {"latest": list(latest.values()), "log": log}
+
+
+def collect_move_replays(con) -> dict:
+    """Add/drop replays (engine/move_replay.py): latest per (policy, part, team scope) and the log."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'move_replays'").fetchone():
+        return {"latest": [], "log": []}
+    rows = [dict(r) for r in con.execute(
+        "SELECT mr_id, at, label, policy, params, part, season, weeks, teams, n_team_weeks, metrics, note "
+        "FROM move_replays ORDER BY mr_id")]
+    latest: dict = {}
+    for r in rows:
+        r["metrics"] = json.loads(r["metrics"])
+        r["params"] = json.loads(r["params"] or "{}")
+        r["weeks"] = json.loads(r["weeks"] or "[]")
+        latest[(r["policy"], r["part"], r["teams"])] = r
+    log = [{k: r[k] for k in ("mr_id", "at", "label", "policy", "part", "teams", "n_team_weeks", "note")}
+           | {"total": r["metrics"].get("total"), "vs_actual": r["metrics"].get("vs_actual"),
+              "vs_base": r["metrics"].get("vs_base"), "adds": r["metrics"].get("adds")}
            for r in rows if r["policy"] != "actual"]
     return {"latest": list(latest.values()), "log": log}
 
@@ -277,8 +297,26 @@ function replay(){
    Managers could react to news until each tip; the engine decides before the first.</p>${tiles}${table}${chart}${log}`;
 }
 
+function moves(){
+  const R=D.moves||{latest:[],log:[]}; if(!R.latest.length) return "";
+  const parts=["validation","fresh","holdout"], scopes=["all","active","ours"];
+  const order=r=>[parts.indexOf(r.part),scopes.indexOf(r.teams),r.policy==="actual"?-1:r.policy==="moves"?0:1,r.policy];
+  const rows=[...R.latest].sort((a,b)=>{const x=order(a),y=order(b);for(let i=0;i<x.length;i++){if(x[i]<y[i])return -1;if(x[i]>y[i])return 1}return 0});
+  const table=`<table><thead><tr><th class="l">Policy</th><th class="l">Part</th><th class="l">Teams</th><th>Team-weeks</th><th>Week gain</th><th>ROS gain</th><th>Total</th><th>Adds/wk</th><th>Per add</th><th>vs actual</th><th>vs base</th></tr></thead><tbody>
+  ${rows.map(r=>{const x=r.metrics,b=x.vs_base;return `<tr><td class="l">${esc(r.policy)}</td><td class="l">${esc(r.part)}</td><td class="l">${esc(r.teams)}</td><td>${r.n_team_weeks}</td>
+   <td>${sgn(x.week)}</td><td>${sgn(x.ros)}</td><td>${ci(x.total,1)}</td><td>${f(x.adds,2)}</td><td>${x.per_add!=null?f(x.per_add,1):"–"}</td>
+   <td>${x.vs_actual?sgn(x.vs_actual):"–"}</td><td>${b&&r.policy!==b.base?sgn(b.total)+`<span class="note ci">vs ${esc(b.base)}</span>`:"–"}</td></tr>`}).join("")}</tbody></table>`;
+  const log=`<details><summary>Move replay log</summary><table><tr><th>#</th><th class="l">When</th><th class="l">Label</th><th class="l">Policy</th><th>Team-weeks</th><th>Total</th><th>Adds/wk</th><th>vs actual</th><th>vs base</th><th class="l">Note</th></tr>
+   ${R.log.map(r=>`<tr><td>${r.mr_id}</td><td class="l">${esc(r.at.slice(5,16).replace("T"," "))}</td><td class="l">${esc(r.label)}</td><td class="l">${esc(r.policy)}</td><td>${r.n_team_weeks}</td>
+   <td>${r.total?sgn(r.total):"–"}</td><td>${f(r.adds,2)}</td><td>${r.vs_actual?sgn(r.vs_actual):"–"}</td><td>${r.vs_base&&r.policy!==r.vs_base.base?sgn(r.vs_base.total):"–"}</td><td class="l">${esc(r.note)}</td></tr>`).join("")}</table></details>`;
+  return `<h2>Add/drop replay</h2><p class="sub">Each team-week replayed from Monday's roster: the engine makes its own moves day by day (stats through the day before; the pool = players on no roster),
+   the managers' actual rosters, and "hold" (Monday's roster kept). IR slot changes follow the manager on every path. All paths scored with the hindsight-best lineup on actual box scores.
+   Week gain = FP over hold this week; ROS gain = the end-of-week roster held for the next 14 days (never past the evaluation split) vs hold. FP per team-week; brackets: 90% bootstrap, team-weeks resampled.
+   "active" = teams with 4+ adds in the span; "old_scout" = the previous bot's daily top pick for our team.</p>${table}${log}`;
+}
+
 function draw(){
-  app.innerHTML=header()+tiles()+checks()+board()+weekChart()+biasChart()+replay()+logTable()+
+  app.innerHTML=header()+tiles()+checks()+board()+weekChart()+biasChart()+replay()+moves()+logTable()+
    `<p class="note" style="margin-top:30px">Method: rolling origin by matchup week; a model is fitted only on weeks before the one it predicts. Next-day horizon = stats through the day before the game; week horizon = stats through the Sunday before the week, absences counted only if already running then. Ranking: share of same-week player pairs whose weekly totals (2+ games) are ordered right; "pool" = the ${200} best by season FP/G known at the cut-off.</p>`;
   $("#seasonSel")&&$("#seasonSel").addEventListener("change",e=>{SEASONS=JSON.parse(e.target.value);draw()});
   wireWeek();

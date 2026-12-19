@@ -223,13 +223,29 @@ def _both(xs: list[Event], ys: list[Event]) -> Match | None:
     return Match(max(a.when, b.when), frozenset({a.key, b.key}))
 
 
+def _one(xs: list[Event]) -> Match | None:
+    """A one-event move (an add into an open roster spot, an activation with no drop): the earliest."""
+    if not xs:
+        return None
+    e = min(xs, key=lambda e: e.when)
+    return Match(e.when, frozenset({e.key}))
+
+
 def match_roster_move(t: Tracked, evs: list[Event]) -> Match | None:
     """add_drop / ir activate_* / trade against feed events already limited to the proposal's window."""
     m, kind = t.p.move, t.p.kind
     if kind == "add_drop":
-        return _both(_all(evs, "add", m.get("add_id")), _all(evs, "drop", m.get("drop_id")))
+        adds = _all(evs, "add", m.get("add_id"))
+        if m.get("drop_id") is None:                  # open roster spot (engine/moves.py): the add alone
+            return _one(adds)
+        return _both(adds, _all(evs, "drop", m.get("drop_id")))
     if kind == "ir":
+        if m.get("action") == "ir_add":               # engine/moves.py: OUT player to IR, then the add
+            return _both(_all(evs, "slot", m.get("to_ir_id"), lambda e: e.to_slot == IR),
+                         _all(evs, "add", m.get("add_id")))
         out_of_ir = _all(evs, "slot", m.get("activate_id"), lambda e: e.from_slot == IR and e.to_slot != IR)
+        if m.get("action") == "activate":             # open roster spot: the activation alone
+            return _one(out_of_ir)
         if m.get("action") == "activate_drop":
             return _both(out_of_ir, _all(evs, "drop", m.get("drop_id")))
         if m.get("action") == "activate_swap":
@@ -303,6 +319,8 @@ def footprint(p: Proposal) -> Footprint:
         f.leaves, f.joins, f.leave_names = {m.get("drop_id")}, {m.get("add_id")}, {m.get("drop")}
     elif p.kind == "ir":
         f.ir = {m.get(k) for k in ("activate_id", "to_ir_id", "player_id") if m.get(k) is not None}
+        if m.get("add_id") is not None:
+            f.joins = {m["add_id"]}
         if m.get("drop_id") is not None:
             f.leaves, f.leave_names = {m["drop_id"]}, {m.get("drop")}
     elif p.kind == "trade":

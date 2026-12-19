@@ -147,7 +147,7 @@ def known_team_out(view: View, hist: History, season: int, team: int) -> tuple[i
 def day_outlook(hist: History, view: View, model: Model, table: StreakTable, player_ids, season: int, day: str,
                 period: int | None, tags: dict | None = None, returns: dict | None = None,
                 teams: dict | None = None, tag_date: str | None = None,
-                cleared: set | None = None) -> dict[int, Outlook]:
+                cleared: set | None = None, team_out: bool = True) -> dict[int, Outlook]:
     """Outlook of each player's game on `day`, from stats through `view.through`. `tags` = injury tag per player
     read on `tag_date` (default `day`); `returns` = expected return dates; `teams` = known NBA team per player
     (live roster), else the last team he appeared for; `cleared` = players just cleared from an injury tag."""
@@ -162,7 +162,9 @@ def day_outlook(hist: History, view: View, model: Model, table: StreakTable, pla
             out[pid] = Outlook(pid, None, None, None, None)
             continue
         if team not in tm_out:
-            tm_out[team] = known_team_out(view, hist, season, team)
+            tm_out[team] = tuple(q for q in known_team_out(view, hist, season, team)
+                                 if tags.get(q) in (None, "OUT", "SUSPENSION", "INJURY_RESERVE", "DOUBTFUL")) \
+                if team_out else ()
         streak, fpg = absence_streak(view, pid, season, team)
         av = p_plays(table, streak, fpg, tags.get(pid), day, tag_date, returns.get(pid), pid in cleared)
         t = Target(pid, tg.game_id, season, day, period, week_of(day), team, tg.opp, tg.home,

@@ -251,13 +251,29 @@ def load_scoring(con) -> dict[str, float] | None:
     return json.loads(raw)["scoring"] if raw else None
 
 
-def save_scoring(con, scoring: dict[str, float], now: datetime, starter_slots=None) -> None:
-    """Cache the league's scoring (and its starting slots, when given) as read from ESPN, for offline replays."""
+def save_scoring(con, scoring: dict[str, float], now: datetime, starter_slots=None, shape: dict | None = None) -> None:
+    """Cache the league's scoring (and its starting slots and roster shape, when given) as read from ESPN, for
+    offline replays."""
     if scoring:
         doc = {"read_at": iso(now), "scoring": scoring}
         if starter_slots:
             doc["starter_slots"] = list(starter_slots)
+        if shape:
+            doc["shape"] = shape
         set_meta(con, "league_scoring", json.dumps(doc, sort_keys=True))
+
+
+def league_shape(settings) -> dict:
+    """The roster/standings numbers replays need, from core.league_settings.LeagueSettings (read live)."""
+    return {"active_cap": settings.active_cap, "ir_slots": settings.ir_slots, "playoff_teams": settings.playoff_teams,
+            "top_n_bonus": settings.top_n_bonus, "acq_limit": settings.acq_limit,
+            "acq_per_period": settings.acq_per_period, "regular_matchups": settings.regular_matchups}
+
+
+def load_shape(con) -> dict:
+    """The league shape saved with the scoring ({} if never saved)."""
+    raw = get_meta(con, "league_scoring")
+    return json.loads(raw).get("shape", {}) if raw else {}
 
 
 def load_slots(con) -> list[str] | None:

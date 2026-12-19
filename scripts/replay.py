@@ -48,7 +48,7 @@ def main() -> int:
             cfg = load_config()
             league = get_league_retry(cfg, attempts=3, wait_s=20)
             ours = find_team(league.teams, cfg.swid, cfg.team_id).team_id      # used in memory only, never stored
-            store.save_scoring(con, current().scoring, now, current().starter_slots)
+            store.save_scoring(con, current().scoring, now, current().starter_slots, store.league_shape(current()))
         scoring = store.load_scoring(con)
         if not scoring:
             print("No league scoring in the store yet: run with --live.")

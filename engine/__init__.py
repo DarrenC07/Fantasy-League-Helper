@@ -8,5 +8,7 @@ runs, metrics with bootstrap intervals, the locked holdout), `engine.scoreboard`
 Phase C: `engine.projection` (FP if he plays, minutes, an 80% range).
 Phase D: `engine.availability` (P(plays)), `engine.lineup` (daily lineup optimizer, live plan), `engine.replay`
 (past days re-decided vs actual lineups and the hindsight best).
+Phase E: `engine.moves` (add/drop and IR moves, live plan), `engine.move_replay` (past weeks re-decided vs the
+managers' actual moves and the old scout's picks).
 Read-only toward ESPN.
 """
