@@ -5,5 +5,8 @@ raw JSON), `engine.backfill` (everything ESPN still serves), `engine.recorder` (
 recovered later: injury tags, return dates, ESPN projections, % rostered, news, player props, pre-game lines).
 Phase B: the backtest harness. `engine.history` (point-in-time views of the store), `engine.backtest` (walk-forward
 runs, metrics with bootstrap intervals, the locked holdout), `engine.scoreboard` (the results page).
+Phase C: `engine.projection` (FP if he plays, minutes, an 80% range).
+Phase D: `engine.availability` (P(plays)), `engine.lineup` (daily lineup optimizer, live plan), `engine.replay`
+(past days re-decided vs actual lineups and the hindsight best).
 Read-only toward ESPN.
 """
