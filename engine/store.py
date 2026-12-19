@@ -251,9 +251,19 @@ def load_scoring(con) -> dict[str, float] | None:
     return json.loads(raw)["scoring"] if raw else None
 
 
-def save_scoring(con, scoring: dict[str, float], now: datetime) -> None:
+def save_scoring(con, scoring: dict[str, float], now: datetime, starter_slots=None) -> None:
+    """Cache the league's scoring (and its starting slots, when given) as read from ESPN, for offline replays."""
     if scoring:
-        set_meta(con, "league_scoring", json.dumps({"read_at": iso(now), "scoring": scoring}, sort_keys=True))
+        doc = {"read_at": iso(now), "scoring": scoring}
+        if starter_slots:
+            doc["starter_slots"] = list(starter_slots)
+        set_meta(con, "league_scoring", json.dumps(doc, sort_keys=True))
+
+
+def load_slots(con) -> list[str] | None:
+    """The league's starting slots as last read from ESPN (saved with the scoring), or None."""
+    raw = get_meta(con, "league_scoring")
+    return json.loads(raw).get("starter_slots") if raw else None
 
 
 def start_run(con, job: str, now: datetime) -> int:

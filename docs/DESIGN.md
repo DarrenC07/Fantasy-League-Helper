@@ -379,6 +379,42 @@ coverage. Every hypothesis tried, kept or not, is in the scoreboard's experiment
 - **Harness addition**: warm-up weeks (walked, not scored), so a short run such as the holdout starts with the
   learned range it would have live.
 
+## Engine rebuild: lineup optimizer
+
+`engine/availability.py` adds the second half of the outlook, P(plays), and `engine/lineup.py` turns the outlook
+into a daily lineup. Expected FP for a slot = P(plays) x projected FP if he plays.
+
+- **P(plays), without a tag** (every day before the recorder, and future days past a tag's reach): a table
+  measured on three past seasons' box scores, P(plays the next team game | straight team games missed, FP/G tier).
+  It barely moves from season to season: about 0.91 for a 15+ FP/G player who played the last game, 0.52 after
+  one miss, 0.30 after two, 0.18 after 3-5, 0.09 after 6-10, 0.03 after 11+ (fringe players lower at streak 0:
+  0.75, coaches' decisions).
+- **P(plays), with a tag** (recorded before each day's first tip): OUT = 0 until ESPN's expected return date
+  (default a week), then back at streak 0 with the projection's return ramp; day-to-day 0.6 and doubtful 0.2 on
+  the tag's own day only. These two priors are flagged unverified until recorded days can measure them. ACTIVE
+  is not a flat 0.97: it reads the measured table (deep-bench players sit often even when healthy), and a player
+  just cleared from an injury tag counts as streak 0. On the first recorded day this rule scored a Brier of 0.125
+  against 0.154 for the table alone and 0.217 for the flat priors (one day: a direction, not a measurement).
+- **Optimizer**: max-weight assignment of players to the league's starting slots (read from ESPN), daily locks
+  respected, a player with a game always beats an empty slot. Close calls go to the steadier floor: utility =
+  expected FP + 0.1 x P(plays) x his own 10th-percentile game (shifted to the projection). The projection's learned
+  range is pooled across players, so it can't tell a steady player from a streaky one; his own spread can. The
+  floor term cost nothing in replay. Players with no game yet this season fall back to last season's FP/G.
+- **Replay** (`engine/replay.py`, `scripts/replay.py`): every team-day of the season re-decided from what was known
+  before the day's first tip, scored on the actual box scores, against each manager's actual lineup (replayed
+  totals match ESPN's daily team points on 100% of team-days) and the hindsight best. Measures: FP per team-day vs
+  actual and vs hindsight (90% intervals, team-weeks resampled), share of the hindsight gap closed, and "start the
+  right player" % on contested days (more players with a game than slots).
+- **Results** (all teams, about 390 validation team-days): the engine scored +1.9 FP per team-day over the actual
+  lineups (interval +0.1 to +3.5) and closed 29% of the gap to hindsight; holdout (120 team-days) +2.2, same
+  direction, interval spans 0. The whole gain came from days that weren't contested (filling slots left empty);
+  on contested days managers did better, because they could react to news up to each tip. A diagnostic policy that
+  knows who played (perfect availability news) gains another +1.9 FP per team-day (interval +1.2 to +2.6) and
+  then wins contested days too: the projection ranks well, and the missing piece is availability news. That is
+  what the recorded pre-lock tags and a re-check before later tips are for. P(plays), the floor term and the
+  projection (vs the season average) were each within noise of the alternatives on this sample (62 contested
+  team-days).
+
 ## Design choices
 
 - **Proposals are the only output that asks for action.** Each one has a stable id: a short SHA-256 of
@@ -400,5 +436,6 @@ coverage. Every hypothesis tried, kept or not, is in the scoreboard's experiment
 
 ## What's next
 
-- **Engine rebuild, next phases**: lineup, add/drop and trade decisions on the projection engine, measured in
-  replay against actual choices; chance of playing from recorded injury tags; then the cutover from the agents.
+- **Engine rebuild, next phases**: add/drop + IR and trade decisions on the outlook, measured in replay against
+  actual choices; P(plays) priors refit from recorded injury tags as days accumulate; then the cutover from the
+  agents.

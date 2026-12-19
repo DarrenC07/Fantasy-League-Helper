@@ -13,9 +13,10 @@ TARGETS = {"bias_abs": 0.3, "coverage": (75.0, 85.0)}
 
 
 def collect(con, split: dict | None = None, holdout_opened: dict | None = None, now: datetime | None = None) -> dict:
+    has_bt = con.execute("SELECT 1 FROM sqlite_master WHERE name = 'backtests'").fetchone()
     rows = [dict(r) for r in con.execute(
         "SELECT bt_id, at, label, model, params, part, horizon, seasons, weeks, baseline, n_games, metrics, note "
-        "FROM backtests ORDER BY bt_id")]
+        "FROM backtests ORDER BY bt_id")] if has_bt else []
     for r in rows:
         r["metrics"] = json.loads(r["metrics"])
         r["params"] = json.loads(r["params"] or "{}")
@@ -35,7 +36,27 @@ def collect(con, split: dict | None = None, holdout_opened: dict | None = None, 
            for r in rows]
     return {"built": (now or datetime.now()).isoformat(timespec="minutes"), "models": order,
             "latest": list(latest.values()), "log": log, "split": split or {}, "holdout_opened": holdout_opened or {},
-            "targets": TARGETS}
+            "targets": TARGETS, "replay": collect_replays(con)}
+
+
+def collect_replays(con) -> dict:
+    """Lineup replays (engine/replay.py): latest per (policy, part, team scope) and the log."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'lineup_replays'").fetchone():
+        return {"latest": [], "log": []}
+    rows = [dict(r) for r in con.execute(
+        "SELECT rp_id, at, label, policy, params, part, season, weeks, teams, n_team_days, metrics, note "
+        "FROM lineup_replays ORDER BY rp_id")]
+    latest: dict = {}
+    for r in rows:
+        r["metrics"] = json.loads(r["metrics"])
+        r["params"] = json.loads(r["params"] or "{}")
+        r["weeks"] = json.loads(r["weeks"] or "[]")
+        latest[(r["policy"], r["part"], r["teams"])] = r
+    log = [{k: r[k] for k in ("rp_id", "at", "label", "policy", "part", "teams", "n_team_days", "note")}
+           | {"fp": r["metrics"].get("fp"), "vs_actual": r["metrics"].get("vs_actual"),
+              "vs_base": r["metrics"].get("vs_base"), "right_pct": r["metrics"].get("right_pct")}
+           for r in rows if r["policy"] != "actual"]
+    return {"latest": list(latest.values()), "log": log}
 
 
 def render(data: dict) -> str:
@@ -209,8 +230,55 @@ function logTable(){
   <td>${r.model===r.baseline?"base":(r.mae&&r.mae.diff?sgn(r.mae.diff):"–")}</td><td>${f(r.weekly_err&&r.weekly_err.v,1)}</td><td>${f(r.bias&&r.bias.v)}</td><td class="l">${esc(r.note)}</td></tr>`).join("")}</table>`;
 }
 
+function replay(){
+  const R=D.replay||{latest:[],log:[]}; if(!R.latest.length) return "";
+  const parts=["validation","fresh","holdout"], scopes=["all","ours"];
+  const order=r=>[parts.indexOf(r.part),scopes.indexOf(r.teams),r.policy==="actual"?-1:1,r.policy];
+  const rows=[...R.latest].sort((a,b)=>{const x=order(a),y=order(b);for(let i=0;i<x.length;i++){if(x[i]<y[i])return -1;if(x[i]>y[i])return 1}return 0});
+  const PC=p=>p==="actual"?"var(--text-secondary)":`var(--s${(["engine","engine_floor","engine_no_p","season_avg"].indexOf(p)+8)%8+1})`;
+  const dot=p=>`<i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${PC(p)};margin-right:6px"></i>`;
+  const v=rows.find(r=>r.part==="validation"&&r.teams==="all"&&r.policy==="engine"), m=v?v.metrics:null;
+  const T=(k,val,d)=>`<div class="tile"><div class="k">${k}</div><div class="v">${val}</div><div class="d">${d}</div></div>`;
+  const tiles=m?`<div class="tiles">
+   ${T("Engine vs actual lineups",(m.vs_actual.v>=0?"+":"")+f(m.vs_actual.v)+" FP/day",`per team-day [${f(m.vs_actual.lo)}, ${f(m.vs_actual.hi)}] · ${m.n_team_days} team-days`)}
+   ${T("Hindsight gap closed",f(m.gap_closed.v,0)+"%",`actual ${f(m.actual_fp,1)} · best ${f(m.best_fp,1)} FP/day`)}
+   ${T("Start the right player",f(m.right_pct.v,1)+"%",`contested days (${m.n_contested}); managers ${f((rows.find(r=>r.part==="validation"&&r.teams==="all"&&r.policy==="actual")||{metrics:{right_pct:{}}}).metrics.right_pct.v,1)}%`)}
+   ${T("ESPN team points matched",f(m.recorded_match,1)+"%","replayed actual lineups vs ESPN's daily totals")}
+  </div>`:"";
+  const table=`<table><thead><tr><th class="l">Policy</th><th class="l">Part</th><th class="l">Teams</th><th>Team-days</th><th>FP/day</th><th>vs actual</th><th>vs best</th><th>Gap closed</th><th>Right %</th><th>vs base</th><th>W/L days</th></tr></thead><tbody>
+  ${rows.map(r=>{const x=r.metrics,b=x.vs_base;return `<tr><td>${dot(r.policy)}${esc(r.policy)}</td><td class="l">${esc(r.part)}</td><td class="l">${esc(r.teams)}</td><td>${r.n_team_days}</td>
+   <td>${f(x.fp.v,1)}</td><td>${x.vs_actual?sgn(x.vs_actual):"–"}</td><td>${sgn(x.vs_best)}</td><td>${x.gap_closed?f(x.gap_closed.v,0)+"%":"–"}</td>
+   <td>${ci(x.right_pct,1)}</td><td>${b&&r.policy!==b.base?sgn(b.fp)+`<span class="note ci">vs ${esc(b.base)}</span>`:"–"}</td><td>${x.wins!=null?x.wins+"/"+x.losses:"–"}</td></tr>`}).join("")}</tbody></table>`;
+  // per-week FP gained vs actual, validation, all teams
+  const pw=(v&&v.metrics.per_week)||[], pols=rows.filter(r=>r.part==="validation"&&r.teams==="all"&&r.policy!=="actual").map(r=>r.policy);
+  let chart="";
+  if(pw.length&&pols.length){
+    const W=980,Hh=240,L=48,Rr=16,Tt=14,B=40, ser=[...pols.map(p=>({p,vals:pw.map(w=>w[p]-w.actual)})),{p:"hindsight best",vals:pw.map(w=>w.best-w.actual)}];
+    const all=ser.flatMap(s=>s.vals), lo=Math.min(0,...all)-1, hi=Math.max(0,...all)+1;
+    const x=i=>L+(pw.length<2?0:i*(W-L-Rr)/(pw.length-1)), y=q=>Tt+(hi-q)*(Hh-Tt-B)/(hi-lo);
+    let g=`<line class="grid" x1="${L}" x2="${W-Rr}" y1="${y(0)}" y2="${y(0)}"/><text class="muted" x="${L-8}" y="${y(0)+4}" text-anchor="end">0</text>`;
+    [lo,hi].forEach(q=>g+=`<text class="muted" x="${L-8}" y="${y(q)+4}" text-anchor="end">${f(q,0)}</text>`);
+    pw.forEach((w,i)=>g+=`<text class="muted" x="${x(i)}" y="${Hh-B+18}" text-anchor="middle">${w.week.slice(5)}</text>`);
+    g+=`<text class="muted" x="${L}" y="${Tt-2}">FP per team-day vs the managers' actual lineups</text>`;
+    ser.forEach(s=>{const c=s.p==="hindsight best"?"var(--text-secondary)":PC(s.p);
+      g+=`<polyline fill="none" stroke="${c}" stroke-width="2" ${s.p==="hindsight best"?'stroke-dasharray="5 4"':""} points="${s.vals.map((q,i)=>x(i)+","+y(q)).join(" ")}"/>`;
+      s.vals.forEach((q,i)=>g+=`<circle cx="${x(i)}" cy="${y(q)}" r="4" fill="${c}" stroke="var(--surface-1)" stroke-width="2" data-t="${esc(`<b>Week of ${pw[i].week}</b><br>${s.p}: ${q>=0?"+":""}${f(q)} FP/team-day vs actual (${pw[i].n} team-days)`)}"/>`)});
+    chart=`<div class="legend">${ser.map(s=>`<span><i style="background:${s.p==="hindsight best"?"var(--text-secondary)":PC(s.p)}"></i>${esc(s.p)}</span>`).join("")}</div>
+     <svg viewBox="0 0 ${W} ${Hh}" width="100%" class="hov">${g}</svg>
+     <details><summary>Table</summary><table><tr><th>Week</th><th>Team-days</th><th>Actual</th><th>Best</th>${pols.map(p=>`<th>${esc(p)}</th>`).join("")}</tr>
+     ${pw.map(w=>`<tr><td>${w.week}</td><td>${w.n}</td><td>${f(w.actual,1)}</td><td>${f(w.best,1)}</td>${pols.map(p=>`<td>${f(w[p],1)}</td>`).join("")}</tr>`).join("")}</table></details>`;
+  }
+  const log=`<details><summary>Replay log</summary><table><tr><th>#</th><th class="l">When</th><th class="l">Label</th><th class="l">Policy</th><th>Team-days</th><th>FP/day</th><th>vs actual</th><th>vs base</th><th>Right %</th><th class="l">Note</th></tr>
+   ${R.log.map(r=>`<tr><td>${r.rp_id}</td><td class="l">${esc(r.at.slice(5,16).replace("T"," "))}</td><td class="l">${esc(r.label)}</td><td class="l">${esc(r.policy)}</td><td>${r.n_team_days}</td>
+   <td>${f(r.fp&&r.fp.v,1)}</td><td>${r.vs_actual?sgn(r.vs_actual):"–"}</td><td>${r.vs_base&&r.policy!==r.vs_base.base?sgn(r.vs_base.fp):"–"}</td><td>${f(r.right_pct&&r.right_pct.v,1)}</td><td class="l">${esc(r.note)}</td></tr>`).join("")}</table></details>`;
+  return `<h2>Lineup replay</h2><p class="sub">Every past fantasy day re-decided by each policy from what was known before the day's first tip (stats through the day before;
+   P(plays) from injury tags where recorded, else the absence-streak table), scored on the actual box scores, against the managers' actual lineups and the hindsight best.
+   Brackets: 90% bootstrap interval, team-weeks resampled. "Right %" = share of the hindsight-best starters also started, on contested days (more players with a game than slots).
+   Managers could react to news until each tip; the engine decides before the first.</p>${tiles}${table}${chart}${log}`;
+}
+
 function draw(){
-  app.innerHTML=header()+tiles()+checks()+board()+weekChart()+biasChart()+logTable()+
+  app.innerHTML=header()+tiles()+checks()+board()+weekChart()+biasChart()+replay()+logTable()+
    `<p class="note" style="margin-top:30px">Method: rolling origin by matchup week; a model is fitted only on weeks before the one it predicts. Next-day horizon = stats through the day before the game; week horizon = stats through the Sunday before the week, absences counted only if already running then. Ranking: share of same-week player pairs whose weekly totals (2+ games) are ordered right; "pool" = the ${200} best by season FP/G known at the cut-off.</p>`;
   $("#seasonSel")&&$("#seasonSel").addEventListener("change",e=>{SEASONS=JSON.parse(e.target.value);draw()});
   wireWeek();
