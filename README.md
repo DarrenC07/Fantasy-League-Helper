@@ -81,7 +81,8 @@ core/      league settings, scoring, ESPN client, projection, consistency, timin
            proposals, notifications
 agents/    lineup optimizer, waiver scout, IR options, trade analyst, league watcher,
            live alerts, news (ESPN + web), projection adjustments, action tracker, orchestrator
-engine/    the rebuilt engine (in progress): SQLite store, ESPN backfill, daily recorder, backtest harness
+engine/    the rebuilt engine (in progress): SQLite store, ESPN backfill, daily recorder, backtest harness,
+           per-game projection
 scripts/   command-line entry points, Task Scheduler wrappers, and scheduler.py (host runner)
 deploy/    Dockerfile, docker-compose.yml and a systemd unit for running it on a server
 tests/     unit tests on synthetic rosters, game logs, feeds and news
@@ -169,8 +170,9 @@ I built this with Claude Code as an AI pair programmer. I set the requirements a
       lineups, the league feed, news) and a recorder for what ESPN doesn't keep (injury tags, return dates, % rostered)
 - [x] Engine rebuild, phase B: walk-forward backtest harness (no look-ahead, rolling origin, locked holdout,
       bootstrap intervals) and a scoreboard page; pre-game betting lines recorded
-- [ ] Engine rebuild: one per-game outlook per player, lineup / add-drop / trade
-      decisions measured in replay, then cutover
+- [x] Engine rebuild, phase C: per-game projection (per-minute skill with last season's rate as the prior, minutes
+      trend, star-teammate-out split, return ramp, a range learned from its own errors), kept factor by factor
+- [ ] Engine rebuild: lineup / add-drop / trade decisions measured in replay, then cutover
 
 ## License
 

@@ -344,6 +344,41 @@ Every factor in the new engine has to earn its place on outcomes it was not fitt
   +0.69 FP/game, weekly-total error 25.8%, 80% range coverage 65%. Recent form alone (last 10) does not beat it.
   A star teammate being out leaves the season average 2.4 FP/game short.
 
+## Engine rebuild: projection engine
+
+`engine/projection.py` gives every player-game one projection that later decisions read: expected fantasy points
+if he plays, expected minutes, and an 80% range. Whether he plays is a separate piece. Every factor below was kept
+only after it beat the previous model by more than the noise (90% bootstrap interval of the paired difference
+excludes 0) on 30 validation weeks (this season and last), at both horizons, without hurting bias or range
+coverage. Every hypothesis tried, kept or not, is in the scoreboard's experiment log.
+
+- **Points per minute x minutes.** The per-minute rate is this season's rate shrunk toward a prior worth 300
+  minutes, plus 20% of the last-5-games rate. The prior is the player's own rate from last season when he has one
+  (skill travels with a player), mixed with the league rate by how many minutes back it.
+- **Minutes** blend the season average (30%), the last 10 games (50%) and the last 3 (20%): a role change shows up
+  within a few games instead of weeks.
+- **Star teammate out** (a teammate averaging 30+ FP sits): the player's own split without him, measured against
+  games with him so a long absence already in the averages is not counted twice, shrunk toward +10% and applied at
+  half strength.
+- **Return ramp**: x0.9 for the first three games after missing three or more straight team games.
+- **Range**: quantiles of the model's own past errors (scaled by the square root of the projection), learned
+  walk-forward from games already scored. The player's own game-to-game spread was too narrow (about 70% coverage
+  for an 80% range); the learned range covers 78-79%.
+- **Tried and rejected** (no gain beyond noise, or worse): full-strength teammate bump, several stars' bumps
+  compounded, a lower star threshold, position-aware teammate priors, more per-minute recency, a faster minutes
+  trend for rookies, a longer ramp after long absences, and walk-forward bias corrections per group. The last
+  removed subgroup bias but raised the per-game error: fantasy points are right-skewed, so pulling projections up
+  to the mean costs absolute error.
+- **Results.** Validation (30 weeks, about 25,500 games, next day): per-game error 9.84 vs 10.05 for the season
+  average and 9.92 for the first version, weekly-total error 24.5% vs 26.9%, ranking of the relevant pool 80.4%
+  vs 78.2%, bias -0.05 vs +0.84 FP/game, 80% coverage 78.5% vs 70.9%. Week-ahead horizon: 9.94 vs 10.13, weekly
+  26.9% vs 28.3%, bias +0.31 vs +0.91. On the locked holdout (two recent weeks, about 1,500 games) the engine
+  ranked players better for next-day decisions (+1.2 points, interval excludes 0) and its range held (82%
+  coverage), but per-game error was no better than the season average (+0.03, interval spans 0) and it
+  over-projected by 0.6 FP/game: the gains are modest and need watching as weeks accumulate.
+- **Harness addition**: warm-up weeks (walked, not scored), so a short run such as the holdout starts with the
+  learned range it would have live.
+
 ## Design choices
 
 - **Proposals are the only output that asks for action.** Each one has a stable id: a short SHA-256 of
@@ -365,6 +400,5 @@ Every factor in the new engine has to earn its place on outcomes it was not fitt
 
 ## What's next
 
-- **Engine rebuild, next phases**: a walk-forward backtest harness (only data known before each tip-off), one
-  per-player per-game outlook (chance of playing, minutes, points per minute, a range), then lineup, add/drop and
-  trade decisions measured in replay against actual choices, and the cutover from the agents.
+- **Engine rebuild, next phases**: lineup, add/drop and trade decisions on the projection engine, measured in
+  replay against actual choices; chance of playing from recorded injury tags; then the cutover from the agents.

@@ -95,7 +95,7 @@ def day_before(d: str) -> str:
 
 class History:
     def __init__(self, games: list[Game], team_games: list[TeamGame], status: dict | None = None,
-                 matchup_weeks: dict | None = None):
+                 matchup_weeks: dict | None = None, positions: dict | None = None):
         self.by_player: dict[int, list[Game]] = defaultdict(list)
         self.by_game: dict[int, list[Game]] = defaultdict(list)
         for g in sorted(games, key=lambda g: (g.date, g.tip, g.game_id)):
@@ -125,6 +125,7 @@ class History:
         self.status = status or {}                  # (season, period) -> {player_id: tag}
         self.matchup_weeks = matchup_weeks or {}    # (season, week monday) -> matchup period number
         self.seasons = sorted({g.season for g in games})
+        self.positions = positions or {}            # player_id -> ESPN default position id (1 PG .. 5 C)
 
     # ---------------- loading ----------------
 
@@ -157,7 +158,8 @@ class History:
         for r in con.execute("SELECT t.season, p.date, t.matchup_period FROM team_period_points t JOIN periods p "
                              "ON p.season = t.season AND p.period = t.period GROUP BY t.season, t.period"):
             mw[(r[0], week_of(r[1]))] = r[2]
-        return cls(games, tgs, dict(status), mw)
+        pos = {r[0]: r[1] for r in con.execute("SELECT player_id, default_pos_id FROM players") if r[1]}
+        return cls(games, tgs, dict(status), mw, pos)
 
     # ---------------- views and targets ----------------
 
@@ -209,6 +211,10 @@ class View:
         if season is not None:
             rows = [g for g in rows if g.season == season]
         return [g for g in rows if g.played] if played_only else rows
+
+    def position(self, player_id: int) -> int | None:
+        """ESPN default position id (1 PG, 2 SG, 3 SF, 4 PF, 5 C); a static fact, None when unknown."""
+        return self._h.positions.get(player_id)
 
     def team_games(self, season: int, team: int) -> list[TeamGame]:
         sched = self._h.team_sched.get((season, team), [])

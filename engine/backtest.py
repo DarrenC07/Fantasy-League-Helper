@@ -201,13 +201,17 @@ def tags_for(view: View, t: Target) -> frozenset:
 
 
 def run(hist: History, models: list[Model], weeks: list[tuple[int, str]], horizon: str = "next_day",
-        part: str = "validation", min_prior: int = MIN_PRIOR, log=None) -> Run:
-    """Walk forward over `weeks` (ascending): fit each model on what came before the week, then predict its games."""
+        part: str = "validation", min_prior: int = MIN_PRIOR, log=None,
+        warmup: list[tuple[int, str]] = ()) -> Run:
+    """Walk forward over `weeks` (ascending): fit each model on what came before the week, then predict its games.
+    `warmup` weeks (earlier ones) are walked the same way but not scored: models that learn from their own scored
+    games (the projection's range) start a short run, such as the holdout, as they would live."""
     assert horizon in HORIZONS
     names = [m.name for m in models]
     assert len(set(names)) == len(names), "model names must be unique"
     want = set(weeks)
-    by_season = {s: hist.outcomes(s) for s in sorted({s for s, _ in weeks})}
+    walk = sorted(want | set(warmup))
+    by_season = {s: hist.outcomes(s) for s in sorted({s for s, _ in walk})}
     rows: list[Row] = []
     views: dict[str, View] = {}
 
@@ -218,14 +222,15 @@ def run(hist: History, models: list[Model], weeks: list[tuple[int, str]], horizo
             views[d] = hist.view(d)
         return views[d]
 
-    for season, wk in sorted(weeks):
+    for season, wk in walk:
+        scored = (season, wk) in want
         fit_view = hist.view(day_before(wk))
         train = [(t, a) for t, a in by_season[season] if t.week < wk]
         for m in models:
             m.fit(fit_view, train)
         n0 = len(rows)
         for t, a in by_season[season]:
-            if (t.season, t.week) not in want or t.week != wk:
+            if t.week != wk:
                 continue
             v = view(cutoff(t, horizon))
             if horizon == "week":
@@ -238,9 +243,9 @@ def run(hist: History, models: list[Model], weeks: list[tuple[int, str]], horizo
                 p = m.predict(v, t)
                 if p is not None:
                     row.preds[m.name] = p
-            if len(row.preds) == len(models):          # score only games every model predicted (paired)
+            if scored and len(row.preds) == len(models):     # score only games every model predicted (paired)
                 rows.append(row)
-        if log:
+        if log and scored:
             log(f"  {hist.week_label(season, wk)}: {len(rows) - n0} games")
     return Run(horizon, part, tuple(sorted({s for s, _ in weeks})), sorted(weeks), rows, names,
                {m.name: m.params for m in models})
@@ -455,3 +460,7 @@ __all__ = ["Pred", "Model", "SeasonAverage", "RecentAverage", "run", "metrics", 
 
 # Models the CLI (scripts/backtest.py) can run, by name. Phase C adds the projection engine here.
 MODELS = {"season_avg": SeasonAverage, "recent_avg": RecentAverage}
+
+from engine.projection import REGISTRY as _REGISTRY  # noqa: E402  (the projection engine's models)
+
+MODELS.update(_REGISTRY)

@@ -80,7 +80,9 @@ def main() -> int:
             print(f"{part}: {len(weeks)} weeks of {'+'.join(map(str, seasons)) if not a.holdout else current_season}"
                   f", models {', '.join(names)}")
             for hz in a.horizons.split(","):
-                r = bt.run(hist, [bt.MODELS[n]() for n in names], weeks, hz, part)
+                # A holdout run is walked in after the current season's earlier weeks (predicted, not scored).
+                warm = [w for w in split["validation"] if w[0] == current_season] if a.holdout else []
+                r = bt.run(hist, [bt.MODELS[n]() for n in names], weeks, hz, part, warmup=warm)
                 m = bt.metrics(r, baseline=a.baseline)
                 bt.save(con, r, m, a.label or f"{part} {hz}", now, a.note)
                 print(f"\n{hz}: {m['n_games']} games, {m['n_players']} players, "
