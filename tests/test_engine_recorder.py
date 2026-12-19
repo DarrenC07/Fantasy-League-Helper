@@ -72,7 +72,7 @@ def fake(monkeypatch):
         return len(pool), 0, 0, pool, cards
     monkeypatch.setattr(bf, "sync_players_and_games", players_and_games)
     for name in ("sync_lineups", "sync_feed", "sync_standings", "sync_schedule", "sync_scoreboard",
-                 "import_web_news", "dedupe_news"):
+                 "import_web_news", "dedupe_news", "sync_odds"):
         monkeypatch.setattr(bf, name, lambda *a, _n=name, **k: calls.append((_n,)) or 0)
     monkeypatch.setattr(bf, "sync_matchups", lambda *a: calls.append(("sync_matchups",)) or (0, 0))
     monkeypatch.setattr(bf, "sync_espn_news", lambda con, lg, targets, now: calls.append(("news", len(targets)))

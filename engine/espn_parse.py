@@ -257,6 +257,33 @@ def scoreboard_rows(j: dict) -> list[dict]:
     return out
 
 
+def odds_rows(j: dict, now) -> list[dict]:
+    """Pre-game lines on ESPN's scoreboard (events not started yet carry `odds`; final games don't)."""
+    def num(x):
+        try:
+            return float(str(x).replace("+", ""))
+        except (TypeError, ValueError):
+            return None
+
+    out = []
+    for ev in j.get("events") or []:
+        c = (ev.get("competitions") or [{}])[0]
+        for o in c.get("odds") or []:
+            ps = ((o.get("pointSpread") or {}).get("home") or {}).get("close") or {}
+            ml = o.get("moneyline") or {}
+            hml = num(((ml.get("home") or {}).get("close") or {}).get("odds"))
+            aml = num(((ml.get("away") or {}).get("close") or {}).get("odds"))
+            spread = num(ps.get("line"))
+            out.append({"game_id": int(ev["id"]), "fetched_at": now,
+                        "provider": ((o.get("provider") or {}).get("name") or "?"),
+                        "home_spread": spread if spread is not None else num(o.get("spread")),
+                        "over_under": num(o.get("overUnder")),
+                        "home_ml": int(hml) if hml is not None else None,
+                        "away_ml": int(aml) if aml is not None else None,
+                        "details": o.get("details")})
+    return out
+
+
 def pro_schedule_rows(pro_schedule: dict, season: int) -> tuple[list[dict], list[dict]]:
     """espn-api's league.pro_schedule {team_id: {period: [{id, date ms, ...}]}} -> (games, periods)."""
     games: dict[int, dict] = {}

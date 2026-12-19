@@ -150,6 +150,14 @@ CREATE TABLE IF NOT EXISTS player_props (
     PRIMARY KEY (player_id, fetched_at, prop_type, provider)
 );
 
+-- Pre-game betting lines from ESPN's public scoreboard (gone once a game is final: recorded pre-lock only).
+-- home_spread < 0 = home team favoured. Lines are kept as fetched; one row per fetch.
+CREATE TABLE IF NOT EXISTS game_odds (
+    game_id INTEGER, fetched_at TEXT, provider TEXT,
+    home_spread REAL, over_under REAL, home_ml INTEGER, away_ml INTEGER, details TEXT,
+    PRIMARY KEY (game_id, fetched_at, provider)
+);
+
 -- Log of backfill / recorder jobs.
 CREATE TABLE IF NOT EXISTS runs (
     run_id INTEGER PRIMARY KEY AUTOINCREMENT, job TEXT, started TEXT, finished TEXT, ok INTEGER, detail TEXT
@@ -234,6 +242,18 @@ def _val(v):
     if isinstance(v, bool):
         return int(v)
     return v
+
+
+def load_scoring(con) -> dict[str, float] | None:
+    """The league's scoring as last read from ESPN (saved by every recorder snapshot), so a backtest can run
+    offline. Live runs read it from ESPN (core/league_settings.py); this copy is only for replays."""
+    raw = get_meta(con, "league_scoring")
+    return json.loads(raw)["scoring"] if raw else None
+
+
+def save_scoring(con, scoring: dict[str, float], now: datetime) -> None:
+    if scoring:
+        set_meta(con, "league_scoring", json.dumps({"read_at": iso(now), "scoring": scoring}, sort_keys=True))
 
 
 def start_run(con, job: str, now: datetime) -> int:

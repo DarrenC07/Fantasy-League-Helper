@@ -201,3 +201,16 @@ def test_json_columns_round_trip():
     con = store.connect(":memory:")
     store.upsert(con, "players", [ep.player_row(entry(), NOW)], ("player_id",))
     assert json.loads(con.execute("SELECT eligible_slots FROM players").fetchone()[0]) == [4, 11, 12]
+
+
+def test_odds_rows_read_pregame_lines_only():
+    ev = lambda gid, odds: {"id": str(gid), "competitions": [{"odds": odds}]}
+    j = {"events": [ev(1, [{"provider": {"name": "DraftKings"}, "details": "ATL -4.5", "overUnder": 219.5,
+                             "spread": -4.5,
+                             "pointSpread": {"home": {"close": {"line": "-4.5", "odds": "-104"}}},
+                             "moneyline": {"home": {"close": {"odds": "-166"}}, "away": {"close": {"odds": "+139"}}}}]),
+                    ev(2, [])]}
+    (r,) = ep.odds_rows(j, NOW)
+    assert (r["game_id"], r["home_spread"], r["over_under"], r["home_ml"], r["away_ml"]) == (1, -4.5, 219.5, -166, 139)
+    con = store.connect(":memory:")
+    assert store.upsert(con, "game_odds", [r], ("game_id", "fetched_at", "provider")) == 1

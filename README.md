@@ -81,7 +81,7 @@ core/      league settings, scoring, ESPN client, projection, consistency, timin
            proposals, notifications
 agents/    lineup optimizer, waiver scout, IR options, trade analyst, league watcher,
            live alerts, news (ESPN + web), projection adjustments, action tracker, orchestrator
-engine/    the rebuilt engine (in progress): SQLite store, ESPN backfill, daily recorder
+engine/    the rebuilt engine (in progress): SQLite store, ESPN backfill, daily recorder, backtest harness
 scripts/   command-line entry points, Task Scheduler wrappers, and scheduler.py (host runner)
 deploy/    Dockerfile, docker-compose.yml and a systemd unit for running it on a server
 tests/     unit tests on synthetic rosters, game logs, feeds and news
@@ -137,6 +137,7 @@ python scripts/decide.py <id> approve|reject [note]      # record a decision on 
 python scripts/track.py --dry-run                        # which open proposals match my ESPN moves
 python scripts/backfill.py                               # fill cache/engine.db with everything ESPN still serves
 python scripts/record.py --plan                          # the recorder's snapshots (the game-night check takes them)
+python scripts/backtest.py                               # walk-forward backtest of the engine's models + scoreboard page
 ```
 
 Scheduling on Windows: `scripts/run_daily.cmd` is set up as a daily 8 AM task, `scripts/install_alerts_task.ps1` creates the 5-minute alerts task, and `scripts/install_game_night_task.ps1` creates the 5-minute due check for the post-final run and the pre-lock re-checks. `scripts/install_wake_task.ps1` (optional) wakes a sleeping PC once a night for the post-final run.
@@ -166,7 +167,9 @@ I built this with Claude Code as an AI pair programmer. I set the requirements a
 - [x] Hosting: one-process scheduler, Docker and systemd recipes; network retries; quieter re-checks
 - [x] Engine rebuild, phase A: a local data store (four seasons of box scores, NBA results, every team's daily
       lineups, the league feed, news) and a recorder for what ESPN doesn't keep (injury tags, return dates, % rostered)
-- [ ] Engine rebuild: walk-forward backtest harness, one per-game outlook per player, lineup / add-drop / trade
+- [x] Engine rebuild, phase B: walk-forward backtest harness (no look-ahead, rolling origin, locked holdout,
+      bootstrap intervals) and a scoreboard page; pre-game betting lines recorded
+- [ ] Engine rebuild: one per-game outlook per player, lineup / add-drop / trade
       decisions measured in replay, then cutover
 
 ## License

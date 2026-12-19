@@ -182,6 +182,14 @@ def sync_scoreboard(con, days: list[date], pause: float = PAUSE_S, get=http_json
     return n
 
 
+def sync_odds(con, day: date, now: datetime, get=http_json) -> int:
+    """Pre-game spreads / totals / moneylines for `day`'s games (only served before tip-off)."""
+    rows = ep.odds_rows(get(SCOREBOARD.format(d=day)), now)
+    store.upsert(con, "game_odds", rows, ("game_id", "fetched_at", "provider"))
+    con.commit()
+    return len(rows)
+
+
 def derive_past_periods(con, season: int) -> int:
     """Past seasons: scoring period -> date from the games their per-game lines point at."""
     rows = [dict(r) for r in con.execute(

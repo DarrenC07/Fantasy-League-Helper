@@ -17,6 +17,7 @@ import json
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 
+from core.league_settings import current
 from core.timing import decision_window, slate
 from engine import backfill as bf
 from engine import espn_parse as ep
@@ -164,6 +165,7 @@ def record(con, league, due: Due, now: datetime, log=print) -> dict | None:
     con.commit()
     run = store.start_run(con, f"record:{due.kind}:{due.period}", now)
     out: dict = {"kind": due.kind, "period": due.period}
+    store.save_scoring(con, current().scoring, now)       # the rules as ESPN served them today (for replays)
     try:
         pool = bf.fetch_pool(league)
         if due.kind == POST_FINAL:
@@ -186,6 +188,12 @@ def record(con, league, due: Due, now: datetime, log=print) -> dict | None:
             n1, p1 = bf.sync_espn_news(con, league, news_targets(con, pool), now)
             n2, p2 = bf.sync_espn_news(con, league, prop_targets(league, pool, due.period), now)
             out["news"], out["props"] = n1 + n2, p1 + p2
+            day = store_period_date(con, league.year, due.period)
+            if day:
+                try:        # lines are a bonus: a scoreboard hiccup must not cost the tags already recorded
+                    out["odds"] = bf.sync_odds(con, datetime.fromisoformat(day).date(), now)
+                except Exception as e:  # noqa: BLE001
+                    out["odds"] = f"failed: {type(e).__name__}"
         out["web_news"] = bf.import_web_news(con, now)
         out["dups"] = bf.dedupe_news(con, now - timedelta(days=3))
         store.finish_run(con, run, True, json.dumps(out))

@@ -311,8 +311,38 @@ until each new piece beats the piece it replaces. The first phase is the data it
   set) and a post-final snapshot once `decision_window()` says the day's stats are final (box scores, lineups,
   feed, scores, standings, news). Tag changes between snapshots become dated events. The five-minute game-night
   check ticks it; the plan is cached, so the check loads the league only to rebuild the plan or to record.
+- **Betting lines**: ESPN's public scoreboard shows spreads, totals and moneylines only until tip-off, so the
+  pre-lock snapshot records them (`game_odds`); they are a candidate signal for blowout risk (minutes lost late).
 - **News** from ESPN, RotoWire and NBC keeps one row per source item (headline and a short summary only); a later
   copy of the same story from another source points at the first report, so "first known at" is measurable.
+
+## Engine rebuild: backtest harness
+
+Every factor in the new engine has to earn its place on outcomes it was not fitted on. The harness
+(`engine/history.py`, `engine/backtest.py`, `scripts/backtest.py`) replays the season game by game.
+
+- **Point-in-time view.** `History` loads every regular-season and Cup box score once and scores it under the
+  league's rules (as last read from ESPN; the recorder caches them so replays run offline). A model sees only a
+  `View`: the games of days up to a cut-off, never the day it predicts. A day's stats count once the day is over,
+  as in `decision_window()`.
+- **Two horizons.** Next day (stats through the day before the game: daily lineups and adds) and week ahead
+  (stats through the Sunday before the matchup week: weekly add/drop and rankings). At the week horizon only
+  absences already running at the cut-off are known.
+- **Rolling origin.** Folds are matchup weeks. Before week k a model may fit on earlier weeks only, then predicts
+  week k. The last two complete weeks of the current season are a final holdout, opened at most once per phase
+  (the opening is recorded in the store). Earlier seasons can be scored too, for more validation weeks.
+- **Measures**, each with a 90% bootstrap interval (players resampled; ranking: weeks resampled) and as a paired
+  difference from the baseline on the same draws: per-game error, bias (actual minus predicted), weekly-total
+  error, ranking accuracy (same-week player pairs ordered right by weekly total, all players and the 200 most
+  relevant), 80% range coverage, and bias per subgroup known before tip-off (back from an absence, star teammate
+  out, traded, rookie, starter, bench). Outcomes are conditional on playing; whether a player plays is scored
+  separately once enough tagged weeks are recorded.
+- **Scoreboard.** Every run is stored (`backtests` table) with its hypothesis note; `engine/scoreboard.py` turns
+  them into one HTML page (leaderboard, targets, error by week, bias by subgroup, experiment log), written to a
+  private folder.
+- **Baselines** (validation weeks of the current season, next day): season average 9.91 FP per-game error, bias
+  +0.69 FP/game, weekly-total error 25.8%, 80% range coverage 65%. Recent form alone (last 10) does not beat it.
+  A star teammate being out leaves the season average 2.4 FP/game short.
 
 ## Design choices
 
