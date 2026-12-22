@@ -330,7 +330,11 @@ Every factor in the new engine has to earn its place on outcomes it was not fitt
   absences already running at the cut-off are known.
 - **Rolling origin.** Folds are matchup weeks. Before week k a model may fit on earlier weeks only, then predicts
   week k. The last two complete weeks of the current season are a final holdout, opened at most once per phase
-  (the opening is recorded in the store). Earlier seasons can be scored too, for more validation weeks.
+  (the opening is recorded in the store, one key per replay type). It won't open while a finished week is missing
+  from the store (a skipped snapshot would shift the holdout to older weeks). Earlier seasons can be scored too, for
+  more validation weeks.
+- **Games outside the fantasy calendar** (Cup final, play-in, All-Star) have no scoring period and no box scores.
+  They are left out of the team schedule: kept, they would read as a game every player of both teams missed.
 - **Measures**, each with a 90% bootstrap interval (players resampled; ranking: weeks resampled) and as a paired
   difference from the baseline on the same draws: per-game error, bias (actual minus predicted), weekly-total
   error, ranking accuracy (same-week player pairs ordered right by weekly total, all players and the 200 most
@@ -375,7 +379,10 @@ coverage. Every hypothesis tried, kept or not, is in the scoreboard's experiment
   26.9% vs 28.3%, bias +0.31 vs +0.91. On the locked holdout (two recent weeks, about 1,500 games) the engine
   ranked players better for next-day decisions (+1.2 points, interval excludes 0) and its range held (82%
   coverage), but per-game error was no better than the season average (+0.03, interval spans 0) and it
-  over-projected by 0.6 FP/game: the gains are modest and need watching as weeks accumulate.
+  over-projected by 0.6 FP/game: the gains are modest and need watching as weeks accumulate. On the next holdout
+  (one of those weeks plus a new one, about 1,850 games) next-day per-game error did beat the season average (9.36
+  vs 9.46, interval excludes 0), as did weekly error and ranking; coverage 81%. Bias was again -0.6 FP/game, mostly
+  from the shared week (-1.1 vs -0.3 in the new one). Week ahead, only the ranking gain was beyond noise.
 - **Harness addition**: warm-up weeks (walked, not scored), so a short run such as the holdout starts with the
   learned range it would have live.
 
@@ -413,7 +420,8 @@ into a daily lineup. Expected FP for a slot = P(plays) x projected FP if he play
   then wins contested days too: the projection ranks well, and the missing piece is availability news. That is
   what the recorded pre-lock tags and a re-check before later tips are for. P(plays), the floor term and the
   projection (vs the season average) were each within noise of the alternatives on this sample (62 contested
-  team-days).
+  team-days). The next holdout (120 team-days, 29 contested) gave +3.6 FP per team-day, interval -0.6 to +7.5: the
+  same direction a third time, still not beyond noise on two weeks alone.
 
 ## Engine rebuild: add/drop and IR
 
@@ -452,6 +460,14 @@ replays them on past weeks.
   free agent, symmetric drop weight, a fixed ROS weight, a minimum per-game edge, a direct add-vs-drop ROS
   comparison, capping a free agent's ROS at his actual form and leaving teammates' absences out of ROS were all
   within noise or worse.
+- **Holdout** (20 team-weeks, ROS window cut to 7 days or less): the engine's moves gained +93 FP per team-week over
+  holding (interval +60 to +130).
+- **Known flaw in the comparison with managers.** The hold and engine paths copy a manager's IR activations but not
+  the drops a full roster then forces, so they can carry more active players than the roster cap. That happened in
+  10 of 70 validation and 5 of 20 holdout team-weeks and flatters the engine: without those validation weeks its
+  margin over the managers' moves is +25 (interval -27 to +72), against +42 with them in the same rerun. Treat
+  "better than the managers" as unproven until the replay enforces the cap. The gain over holding compares two paths
+  with the same extra players.
 
 ## Design choices
 
@@ -474,6 +490,6 @@ replays them on past weeks.
 
 ## What's next
 
-- **Engine rebuild, next phases**: the rolled-forward holdout for the projection and the move replay; trade
+- **Engine rebuild, next phases**: roster cap in the move replay after IR activations; trade
   decisions on the outlook with an acceptance check; P(plays) priors refit from recorded injury tags as days
   accumulate; then the cutover from the agents.

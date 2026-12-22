@@ -127,6 +127,24 @@ def test_split_weeks_holds_out_the_last_two_complete_weeks():
     assert sp["validation"] == [(2027, weeks[0]), (2027, weeks[1])]
 
 
+def test_stale_weeks_flags_a_finished_week_missing_from_the_store():
+    h = make_history(days=35, final_days=31)            # week 5 is not complete
+    last = week_of(START + timedelta(days=28))
+    assert bt.stale_weeks(h, 2027, (START + timedelta(days=33)).isoformat()) == []       # still being played
+    assert bt.stale_weeks(h, 2027, (START + timedelta(days=36)).isoformat()) == [last]
+
+
+def test_final_without_period_or_box_score_is_not_a_missed_game():
+    from engine.history import Game, History, TeamGame
+    g = Game(1, 10, 2027, "2026-12-10", "2026-12-10T19:00:00", 52, 2, 3, True, 30.0, True, 25.0, {"PTS": 25})
+
+    def tg(gid, d, period):
+        return TeamGame(gid, 2027, d, d + "T19:00:00", period, 2, 3, True, True)
+
+    h = History([g], [tg(10, "2026-12-10", 52), tg(11, "2026-12-11", None), tg(12, "2026-12-12", 54)])
+    assert [t.game_id for t in h.view("2026-12-12").team_games(2027, 2)] == [10, 12]     # a missing box stays visible
+
+
 def test_holdout_opens_once_per_phase():
     con = store.connect(":memory:")
     bt.open_holdout(con, "B", NOW)

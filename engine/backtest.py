@@ -140,6 +140,14 @@ def complete_weeks(hist: History, season: int) -> list[str]:
     return sorted(w for w, fin in by_week.items() if all(fin))
 
 
+def stale_weeks(hist: History, season: int, today: str) -> list[str]:
+    """Weeks already over by the calendar whose games are not all final in the store (a missed post-final snapshot).
+    While there are any, "the last 2 complete weeks" are not the newest two: don't open a holdout."""
+    done, this_week = set(complete_weeks(hist, season)), week_of(today)
+    return sorted({week_of(tg.date) for (s, _), sched in hist.team_sched.items() if s == season for tg in sched
+                   if week_of(tg.date) < this_week} - done)
+
+
 def split_weeks(hist: History, current: int, seasons: tuple[int, ...]) -> dict[str, list[tuple[int, str]]]:
     """validation: every complete week of `seasons` except the current season's last HOLDOUT_WEEKS; holdout: those."""
     cur = complete_weeks(hist, current)
@@ -453,7 +461,7 @@ def open_holdout(con, phase: str, now: datetime, force: bool = False) -> None:
     con.commit()
 
 
-__all__ = ["Pred", "Model", "SeasonAverage", "RecentAverage", "run", "metrics", "split_weeks", "complete_weeks",
+__all__ = ["Pred", "Model", "SeasonAverage", "RecentAverage", "run", "metrics", "split_weeks", "complete_weeks", "stale_weeks",
            "cutoff", "tags_for", "save", "open_holdout", "HoldoutLocked",
            "HORIZONS"]
 

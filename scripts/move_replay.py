@@ -74,6 +74,11 @@ def main() -> int:
             if not a.phase:
                 print("--holdout needs --phase.")
                 return 1
+            stale = bt.stale_weeks(hist, season, now.date().isoformat())
+            if stale:
+                print(f"Not opened: week(s) {', '.join(stale)} are over but not final in the store "
+                      "(python scripts/record.py --now post_final).")
+                return 1
             bt.open_holdout(con, f"{a.phase}-moves", now, force=a.force)
             part, weeks, limit = "holdout", hold_weeks, last_final
         else:

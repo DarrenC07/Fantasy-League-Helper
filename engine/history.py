@@ -104,6 +104,10 @@ class History:
         self._pdates = {p: [g.date for g in gs] for p, gs in self.by_player.items()}
         self.team_sched: dict[tuple[int, int], list[TeamGame]] = defaultdict(list)
         for t in sorted(team_games, key=lambda t: (t.date, t.tip, t.game_id)):
+            # Finals outside the fantasy calendar (Cup final, play-in, All-Star) have no scoring period and no box
+            # scores: kept, they would read as a game every player of both teams missed.
+            if t.final and t.period is None and t.game_id not in self.by_game:
+                continue
             self.team_sched[(t.season, t.team)].append(t)
         self._tdates = {k: [t.date for t in v] for k, v in self.team_sched.items()}
         # League FP per minute, cumulative by date, per season.

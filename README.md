@@ -178,9 +178,9 @@ I built this with Claude Code as an AI pair programmer. I set the requirements a
       trend, star-teammate-out split, return ramp, a range learned from its own errors), kept factor by factor
 - [x] Engine rebuild, phase D: P(plays) (injury tags + an absence-streak table measured on past seasons) and a
       daily lineup optimizer on the engine's outlook, replayed on every past team-day vs actual and hindsight lineups
-- [x] Engine rebuild, phase E (part 1): add/drop and IR moves on the outlook (lineup-aware week gain, value over
+- [x] Engine rebuild, phase E: add/drop and IR moves on the outlook (lineup-aware week gain, value over
       replacement, drops at full weight, IR before any drop, protected players), replayed week by week vs actual moves
-- [ ] Engine rebuild: rolled holdout check, trades with an acceptance check, then cutover
+- [ ] Engine rebuild: trades with an acceptance check, then cutover
 
 ## License
 
