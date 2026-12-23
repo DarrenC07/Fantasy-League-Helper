@@ -372,7 +372,10 @@ coverage. Every hypothesis tried, kept or not, is in the scoreboard's experiment
   compounded, a lower star threshold, position-aware teammate priors, more per-minute recency, a faster minutes
   trend for rookies, a longer ramp after long absences, and walk-forward bias corrections per group. The last
   removed subgroup bias but raised the per-game error: fantasy points are right-skewed, so pulling projections up
-  to the mean costs absolute error.
+  to the mean costs absolute error. A minutes reset for players who change NBA teams (projecting minutes from games
+  with the new team only) was tested after one holdout over-projected them by 5 FP/game on 32 games: over two seasons
+  (about 600 such games) they were under-projected by 0.7 instead, and no version of the reset helped beyond noise
+  without making that bias worse.
 - **Results.** Validation (30 weeks, about 25,500 games, next day): per-game error 9.84 vs 10.05 for the season
   average and 9.92 for the first version, weekly-total error 24.5% vs 26.9%, ranking of the relevant pool 80.4%
   vs 78.2%, bias -0.05 vs +0.84 FP/game, 80% coverage 78.5% vs 70.9%. Week-ahead horizon: 9.94 vs 10.13, weekly
@@ -452,22 +455,65 @@ replays them on past weeks.
   changes follow the manager on every path, so only adds and drops differ. Every path is scored with the
   hindsight-best lineup on the actual box scores: week gain over hold, plus the end-of-week roster held for the
   next 14 days (never past the evaluation split). 90% intervals, team-weeks resampled.
-- **Results** (70 validation team-weeks, all teams): the engine's moves gained about +101 FP per team-week over
-  holding the roster, against +56 for the managers' actual moves (difference +45, interval -2 to +87), with 2.8
-  adds per team-week vs 2.3. Most of the margin comes from teams that stopped managing; on active teams the
-  difference is +15 and within noise, and a careful manager's few news-driven adds can beat it clearly. A move must
-  score above 20 (no bar: 4.3 adds a week for about 19 FP less per team-week). Replacement at the 3rd or 5th best
-  free agent, symmetric drop weight, a fixed ROS weight, a minimum per-game edge, a direct add-vs-drop ROS
-  comparison, capping a free agent's ROS at his actual form and leaving teammates' absences out of ROS were all
-  within noise or worse.
+- **Roster cap in the replay.** Every path copies the manager's IR changes, and a path left over the active cap by an
+  activation then makes the drop the league would force: the lowest rest-of-season value among its unprotected
+  players, never the player just activated. The first version of the replay skipped that drop, and it also counted
+  team-weeks with a trade that were meant to be left out. Both are fixed, and the results below are the corrected
+  ones; the earlier "+45 FP over the managers' moves" was mostly these two errors.
+- **Results** (60 validation team-weeks without a trade, all teams): the engine's moves gained about +94 FP per
+  team-week over holding the roster (interval +56 to +139), against +79 for the managers' actual moves (+51 to +110).
+  The difference, +15, is within noise (-26 to +61), with 2.8 adds per team-week vs 2.0. On the teams that manage
+  actively it is -26 (-62 to +4), and a careful manager's few news-driven adds beat the engine clearly. So the engine
+  beats doing nothing and is not shown to beat the managers. A move must score above 20: with no bar the replay gains
+  the same but makes half again as many adds (4.3 a week). Replacement at the 3rd or 5th best free agent, symmetric
+  drop weight, a fixed ROS weight, a minimum per-game edge, a direct add-vs-drop ROS comparison, capping a free
+  agent's ROS at his actual form and leaving teammates' absences out of ROS were all within noise or worse.
 - **Holdout** (20 team-weeks, ROS window cut to 7 days or less): the engine's moves gained +93 FP per team-week over
-  holding (interval +60 to +130).
-- **Known flaw in the comparison with managers.** The hold and engine paths copy a manager's IR activations but not
-  the drops a full roster then forces, so they can carry more active players than the roster cap. That happened in
-  10 of 70 validation and 5 of 20 holdout team-weeks and flatters the engine: without those validation weeks its
-  margin over the managers' moves is +25 (interval -27 to +72), against +42 with them in the same rerun. Treat
-  "better than the managers" as unproven until the replay enforces the cap. The gain over holding compares two paths
-  with the same extra players.
+  holding (interval +60 to +130). That run predates the roster-cap fix; both of its paths
+  carried the same extra players, so it still says the moves beat holding, but its comparison with the managers' moves
+  is void.
+- **Forced drops live.** When a healthy player on IR needs a spot on a full roster, the engine proposes the activation
+  together with the drop that costs least. Two players in that position get two different drops, and when every
+  candidate is protected it still names one and says a 2-for-1 trade first would be better. An injured free agent
+  no longer sets the replacement level.
+
+## Engine rebuild: trades
+
+`engine/trades.py` values and suggests trades on the same outlook, and `engine/trade_replay.py` replays its
+suggestions on past weeks. It never sends an offer.
+
+- **Both sides, same code.** Each player's value over replacement (VOR) = his per-game value (long-run P(plays) x
+  projected FP) over the best compatible healthy free agent x the games he has left through the fantasy final. Each
+  team's gain = its best-lineup expected FP on every remaining day with the trade minus without it.
+- **Roster rules count.** A side over the cap cuts the player its lineup misses least; an open spot is filled from the
+  free agents; an injured player takes an open IR slot. With and without the trade, each side may also swap one player
+  for a free agent, so a hole the wire fills for free is not a gain. A cut the roster needs anyway (a healthy player on
+  IR) is not blamed on the trade. The trade's gain is sensitive to these assumptions: an early version assumed a poor
+  cut without the trade, and most of its suggested gains disappeared once both sides made their best cut.
+- **Fairness is a hard rule.** The two packages must be within 15% of the bigger one (or 60 FP), on the projection and
+  again on actual season form, and a forced cut may not push either side past that. Lopsided trades are refused in
+  either direction.
+- **Never on projection alone.** A suggestion must gain our lineup 40 FP through the final, and cost the other lineup no
+  more than 20, on the projection and on actual form.
+- **Acceptance check.** The other manager sees ESPN's season averages and names, not this outlook. Each player's
+  visible value is his season average, leaning on ESPN's preseason projection while he has few games. The offer index
+  compares the players one for one, best first; extra players count only for what they add over the visible free
+  agents; asking for a team's best player without giving back a better-looking one costs 0.15. Offers below -0.10
+  are never suggested. These sizes are judgement calls: refused offers leave no record to fit them to.
+- **Output.** Every proposal carries the move, why, the gain this matchup and after it, what is given up, the other
+  side's result, forced cuts, the visible values, recent news, and a closing time: the decision window or the league's
+  trade deadline (read from ESPN), whichever comes first. After the deadline it proposes nothing.
+- **Replay** (60 validation team-weeks, up to 5 suggestions each, both rosters followed for at most 28 days on actual
+  box scores, in FP per 7 days, 90% intervals with team-weeks resampled): 193 suggestions gained our side +3.9 (-4.5 to
+  +12.9) against +7.4 predicted, and moved the other side by -9.0 (-18.0 to +0.4) against +0.3 predicted. Random fair
+  trades did worse than the engine's by 7.1 per team-week (0.0 to 14.2). So the direction is right and the size is small,
+  and a gain from trading is not proven beyond noise. The rule that a suggestion hold on both measures did no better
+  or worse than using one of them; it stays because it is the safer rule. The values trades rest on do hold up: over the
+  same windows the projection's totals were closer than the season average's (7.29 vs 7.75 FP per team game, interval
+  of the difference excludes 0) and ordered 75% of player pairs correctly vs 73%.
+- **Limits.** Nobody refuses a trade in a replay, consecutive weeks' windows overlap, and the league's own trades are too few
+  to learn from (six in those weeks; the four the stored lineups could judge all broke the fairness rule). The locked
+  holdout for trades hasn't been opened yet.
 
 ## Design choices
 
@@ -490,6 +536,5 @@ replays them on past weeks.
 
 ## What's next
 
-- **Engine rebuild, next phases**: roster cap in the move replay after IR activations; trade
-  decisions on the outlook with an acceptance check; P(plays) priors refit from recorded injury tags as days
-  accumulate; then the cutover from the agents.
+- **Engine rebuild, next steps**: open the locked holdout for the trade engine and the corrected move replay; refit the
+  P(plays) priors from recorded injury tags as days accumulate; then the cutover from the agents.

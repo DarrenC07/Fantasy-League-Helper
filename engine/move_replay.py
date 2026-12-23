@@ -7,6 +7,9 @@ For each team-week (Monday to Sunday) three roster paths start from the team's r
 - engine: each day, before the first tip, the engine evaluates its own current roster (starting from Monday's)
   against that day's free-agent pool and makes its best move if it scores above the bar (at most one add per
   day, the league's per-period acquisition limit). Its rosters carry through the week.
+The manager's IR moves are mirrored on every path (`_follow_ir`). When a mirrored activation leaves a path over the
+active cap, it drops someone the way the league would make it: engine/moves.forced_drop (lowest long-run value,
+unprotected), one rule for the hold, engine and scripted paths (`TeamWeek.forced`).
 Every path is scored with the hindsight-best lineup each day on actual box scores (managers set near-best lineups;
 the lineup replay measures that part separately), so the comparison isolates roster moves:
 - week gain = path FP - hold FP over the week's days;
@@ -32,12 +35,13 @@ from engine.availability import StreakTable, recently_tagged
 from engine.backtest import MODELS, _draws
 from engine.history import History, day_before
 from engine.lineup import Cand, optimize
-from engine.moves import ROS_WEIGHTS, Asset, Board, evaluate, fill_board, ros_weight
+from engine.moves import ROS_WEIGHTS, Asset, Board, evaluate, fill_board, forced_drop, ros_weight
 from engine.replay import _eligible, _period_days, _team_on_or_after, starter_slots
 
 ROS_DAYS = 14
 POOL_SIZE = 60                 # pool players (by season FP/G, 3+ games) the engine looks at each day
 BOOT_SEED = 13
+HOLD = "hold"                  # the "no moves" path
 TRADE_TYPES = (244,)
 DROP_TYPES = (179, 181, 239)
 
@@ -96,6 +100,7 @@ class TeamWeek:
     policy_adds: dict = field(default_factory=dict)
     policy_moves: dict = field(default_factory=dict)    # policy -> [(day, add, drop/to_ir, score)]
     ros_days: int = 0
+    forced: dict = field(default_factory=dict)          # path -> [(day, player)] dropped to stay within the cap
 
 
 class Realized:
@@ -157,7 +162,7 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
            shape: dict | None = None, scripted: dict | None = None, log=None) -> list[TeamWeek]:
     """`scripted` = {path name: {team id: {day: (add id, drop id or None)}}}: fixed move lists replayed the same way
     (the old scout's daily top pick for our team); a scripted move is skipped when the add is already rostered by
-    the path or the drop is no longer on it."""
+    the path, the drop is no longer on it, or it names no drop and the roster is full."""
     shape, scripted = shape or {}, scripted or {}
     slots = starter_slots(con)
     elig = _eligible(con, slots)
@@ -165,7 +170,8 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
     period_day = _period_days(con, season)
     day_period = {d: p for p, d in period_day.items()}
     table = table or StreakTable.fit(hist, tuple(s for s in hist.seasons if s < season))
-    models = {n: MODELS[n]() for n in sorted({p.model for p in policies})}
+    default = MovePolicy("default")          # values the forced drops of the hold and scripted paths
+    models = {n: MODELS[n]() for n in sorted({p.model for p in policies} | {default.model})}
     rosters: dict[int, dict[int, dict[int, str]]] = {}
     for period, team, pid, sid in con.execute(
             "SELECT period, team_id, player_id, slot_id FROM fantasy_lineups WHERE season = ?", (season,)):
@@ -178,10 +184,12 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
                                             for r in pr.values())
     playoff_teams = shape.get("playoff_teams") or len(all_teams) // 2
     top_n = shape.get("top_n_bonus", 0)
-    tx = con.execute("SELECT at, type_id, player_id, for_team FROM transactions WHERE season = ?", (season,)).fetchall()
-    trade_weeks = {(t, _monday(at[:10])) for at, ty, _, t in tx if ty in TRADE_TYPES and t}
+    tx = con.execute("SELECT at, type_id, player_id, for_team, from_id, to_id FROM transactions WHERE season = ?",
+                     (season,)).fetchall()
+    # trade messages carry both teams in from_id / to_id (for_team is empty on them)
+    trade_weeks = {(t, _monday(at[:10])) for at, ty, _, *who in tx if ty in TRADE_TYPES for t in who if t}
     drops_on: dict[str, set[int]] = {}
-    for at, ty, pid, _ in tx:
+    for at, ty, pid, *_ in tx:
         if ty in DROP_TYPES:
             drops_on.setdefault(at[:10], set()).add(pid)
     real = Realized(hist, season, elig, slots)
@@ -205,34 +213,28 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
         if limit_day:
             after = [d for d in after if d <= limit_day]
         start = {t: dict(rosters[p0].get(t, {})) for t in teams}
-        tws, hold_end = {}, {}
+        tws, act_end = {}, {}
         for t in teams:
             if not start[t]:
                 continue
-            hold_path, hs = [], dict(start[t])
-            for d in days:
-                _follow_ir(hs, rosters[day_period[d]].get(t, {}))
-                hold_path.append(frozenset(p for p, s in hs.items() if s != "IR"))
-            hold_end[t] = hold_path[-1]
             act = None if (t, wk) in trade_weeks else [
-                {p for p, s in rosters[day_period[d]].get(t, {}).items() if s != "IR"} for d in days]
+                frozenset(p for p, s in rosters[day_period[d]].get(t, {}).items() if s != "IR") for d in days]
             adds = 0
             if act is not None:
+                act_end[t] = act[-1]
                 prev = set(start[t])
                 for d in days[1:]:
                     cur = set(rosters[day_period[d]].get(t, {}))
                     adds += len(cur - prev)
                     prev = cur
-            tws[t] = TeamWeek(season, wk, t, days, sum(real.day(d, h) for d, h in zip(days, hold_path)),
-                              sum(real.day(d, frozenset(a)) for d, a in zip(days, act)) if act else None,
-                              (real.span(after, act[-1]) - real.span(after, hold_end[t])) if act else None, adds,
-                              ros_days=len(after))
-        # engine and scripted paths
+            tws[t] = TeamWeek(season, wk, t, days, 0.0, sum(real.day(d, a) for d, a in zip(days, act)) if act else None,
+                              None, adds, ros_days=len(after))
+        # hold, engine and scripted paths
         path_names = [pol.name for pol in policies] + list(scripted)
-        state = {(n, t): {p: s for p, s in start[t].items()} for n in path_names for t in tws}
-        fp_acc = {(n, t): 0.0 for n in path_names for t in tws}
-        moved = {(n, t): [] for n in path_names for t in tws}
-        dropped = {(n, t): set() for n in path_names for t in tws}
+        state = {(n, t): dict(start[t]) for n in [HOLD] + path_names for t in tws}
+        fp_acc = {k: 0.0 for k in state}
+        moved = {k: [] for k in state}
+        dropped = {k: set() for k in state}
         for i, d in enumerate(days):
             period = day_period[d]
             view = hist.view(day_before(d))
@@ -246,22 +248,42 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
             everyone = {p for st in state.values() for p in st} | set(pool_ids)
             teams_now = {p: tm for p in everyone if (tm := _team_on_or_after(hist, p, season, d))}
             assets = {p: _asset(p, names, elig, view, season, tags, rets, ofs, d) for p in everyone}
+            filled: dict[tuple, Board] = {}
+
+            def board_for(key, pol) -> Board:
+                """The path's own roster on the day's outlooks (shared by every path valued the same way)."""
+                how = (pol.model, pol.form_cap, pol.ros_team_out)
+                if how not in filled:
+                    filled[how] = fill_board(
+                        hist, view, models[pol.model], table, season, d, days[i:], slots,
+                        [assets[p] for p in everyone if p not in pool_ids],
+                        [_as_pool(assets[p], p in waivers, d) for p in pool_ids], cap, ir_slots, tags, rets,
+                        teams_now, d, cleared, {x: day_period[x] for x in days[i:]}, form_cap=pol.form_cap,
+                        ros_team_out=pol.ros_team_out)
+                shared = filled[how]
+                taken = {p for (pn, _), st in state.items() if pn == key[0] for p in st}
+                pool = [a for a in shared.pool if a.player_id not in taken and a.player_id not in dropped[key]]
+                return Board(d, days[i:], tuple(slots), [_with_slot(assets[p], s) for p, s in state[key].items()],
+                             pool, shared.outlooks, shared.per_game, shared.ros_games, cap, ir_slots)
+
+            def follow_ir(key, pol) -> None:
+                back = _follow_ir(state[key], rosters[period].get(key[1], {}))
+                while _n_active(state[key]) > cap and (out_p := forced_drop(board_for(key, pol), keep=back)):
+                    del state[key][out_p.player_id]
+                    dropped[key].add(out_p.player_id)
+                    tws[key[1]].forced.setdefault(key[0], []).append((d, out_p.player_id))
+
+            for t in tws:
+                key = (HOLD, t)
+                follow_ir(key, default)
+                fp_acc[key] += real.day(d, _active_ids(state[key]))
             for pol in policies:
-                model = models[pol.model]
-                shared = fill_board(hist, view, model, table, season, d, days[i:], slots,
-                                    [assets[p] for p in everyone if p not in pool_ids],
-                                    [_as_pool(assets[p], p in waivers, d) for p in pool_ids], cap, ir_slots,
-                                    tags, rets, teams_now, d, cleared, {x: day_period[x] for x in days[i:]},
-                                    form_cap=pol.form_cap, ros_team_out=pol.ros_team_out)
                 for t in tws:
                     key = (pol.name, t)
                     roster = state[key]
-                    _follow_ir(roster, rosters[period].get(t, {}))
-                    taken = {p for (pn, _), st in state.items() if pn == pol.name for p in st}
-                    pool = [a for a in shared.pool if a.player_id not in taken and a.player_id not in dropped[key]]
-                    board = Board(d, days[i:], tuple(slots),
-                                  [_with_slot(assets[p], s) for p, s in roster.items()], pool, shared.outlooks,
-                                  shared.per_game, shared.ros_games, cap, ir_slots)
+                    follow_ir(key, pol)
+                    board = board_for(key, pol)
+                    pool = board.pool
                     w = pol.ros_w if pol.ros_w is not None else ros_weight(pts, t, playoff_teams)[0]
                     res = evaluate(board, w, pol.min_score, drop_w=pol.drop_w, repl_rank=pol.repl_rank,
                                    ros_mode=pol.ros_mode, min_edge=pol.min_edge)
@@ -287,21 +309,25 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
                 for t in tws:
                     key = (name, t)
                     roster = state[key]
-                    _follow_ir(roster, rosters[period].get(t, {}))
+                    follow_ir(key, default)
                     mv = by_team.get(t, {}).get(d)
-                    if mv and mv[0] not in roster and (mv[1] is None or mv[1] in roster):
+                    if mv and mv[0] not in roster and (mv[1] in roster if mv[1] is not None
+                                                       else _n_active(roster) < cap):
                         roster[mv[0]] = "BE"
                         if mv[1] is not None:
                             roster.pop(mv[1], None)
                         moved[key].append((d, mv[0], mv[1]))
-                    fp_acc[key] += real.day(d, frozenset(p for p, s in roster.items() if s != "IR"))
+                    fp_acc[key] += real.day(d, _active_ids(roster))
         for t, tw in tws.items():
-            hold = hold_end[t]
+            hold = _active_ids(state[(HOLD, t)])
+            tw.hold_fp = fp_acc[(HOLD, t)]
+            if t in act_end:
+                tw.actual_ros = real.span(after, act_end[t]) - real.span(after, hold)
             for name in path_names:
                 if name in scripted and t not in scripted[name]:
                     continue
                 key = (name, t)
-                end = {p for p, s in state[key].items() if s != "IR"}
+                end = _active_ids(state[key])
                 tw.policy_fp[name] = fp_acc[key]
                 tw.policy_ros[name] = real.span(after, end) - real.span(after, hold)
                 tw.policy_adds[name] = len(moved[key])
@@ -309,7 +335,8 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
             out.append(tw)
         if log:
             log(f"  week {wk}: {len(tws)} team-weeks, engine adds "
-                + ", ".join(f"{p.name} {sum(len(moved[(p.name, t)]) for t in tws)}" for p in policies))
+                + ", ".join(f"{p.name} {sum(len(moved[(p.name, t)]) for t in tws)}" for p in policies)
+                + f"; forced drops on the hold path {sum(len(x.forced.get(HOLD, ())) for x in tws.values())}")
     return out
 
 
@@ -331,15 +358,27 @@ def old_scout_picks(reports_dir, period_day: dict[int, str]) -> dict[str, tuple[
     return out
 
 
-def _follow_ir(path: dict[int, str], actual: dict[int, str]) -> None:
+def _active_ids(roster: dict[int, str]) -> frozenset:
+    return frozenset(p for p, s in roster.items() if s != "IR")
+
+
+def _n_active(roster: dict[int, str]) -> int:
+    return len(_active_ids(roster))
+
+
+def _follow_ir(path: dict[int, str], actual: dict[int, str]) -> set[int]:
     """Apply the manager's IR slot changes to a path's roster (players on both): IR moves are not the add/drop
-    decision being compared, and a player back from IR should count on every path alike."""
+    decision being compared, and a player back from IR should count on every path alike. Returns the players it
+    activated: the caller makes room for them when the path is over the cap."""
+    back = set()
     for p, s in actual.items():
         if p in path:
             if s == "IR" and path[p] != "IR":
                 path[p] = "IR"
             elif s != "IR" and path[p] == "IR":
                 path[p] = "BE"
+                back.add(p)
+    return back
 
 
 def _monday(d: str) -> str:

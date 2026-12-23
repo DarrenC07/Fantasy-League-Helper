@@ -10,5 +10,7 @@ Phase D: `engine.availability` (P(plays)), `engine.lineup` (daily lineup optimiz
 (past days re-decided vs actual lineups and the hindsight best).
 Phase E: `engine.moves` (add/drop and IR moves, live plan), `engine.move_replay` (past weeks re-decided vs the
 managers' actual moves and the old scout's picks).
+Phase F: `engine.trades` (both sides' value, fairness, acceptance, suggestions, live plan), `engine.trade_replay`
+(past weeks' suggestions followed for both teams).
 Read-only toward ESPN.
 """

@@ -267,7 +267,8 @@ def league_shape(settings) -> dict:
     """The roster/standings numbers replays need, from core.league_settings.LeagueSettings (read live)."""
     return {"active_cap": settings.active_cap, "ir_slots": settings.ir_slots, "playoff_teams": settings.playoff_teams,
             "top_n_bonus": settings.top_n_bonus, "acq_limit": settings.acq_limit,
-            "acq_per_period": settings.acq_per_period, "regular_matchups": settings.regular_matchups}
+            "acq_per_period": settings.acq_per_period, "regular_matchups": settings.regular_matchups,
+            "final_period": settings.final_period}
 
 
 def load_shape(con) -> dict:

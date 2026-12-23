@@ -143,6 +143,8 @@ python scripts/replay.py --live                          # past days re-decided 
 python scripts/lineup.py --engine                        # the rebuilt engine's lineup for the decision window's day
 python scripts/move_replay.py --live                     # past weeks' add/drops re-decided by the engine vs actual moves
 python scripts/scout.py --engine                         # the rebuilt engine's add/drop and IR moves, side by side
+python scripts/trade.py --engine                         # the rebuilt engine's trade ideas (or --give/--get to check one)
+python scripts/trade_replay.py                           # past weeks' engine trades, scored for both teams
 ```
 
 Scheduling on Windows: `scripts/run_daily.cmd` is set up as a daily 8 AM task, `scripts/install_alerts_task.ps1` creates the 5-minute alerts task, and `scripts/install_game_night_task.ps1` creates the 5-minute due check for the post-final run and the pre-lock re-checks. `scripts/install_wake_task.ps1` (optional) wakes a sleeping PC once a night for the post-final run.
@@ -180,7 +182,10 @@ I built this with Claude Code as an AI pair programmer. I set the requirements a
       daily lineup optimizer on the engine's outlook, replayed on every past team-day vs actual and hindsight lineups
 - [x] Engine rebuild, phase E: add/drop and IR moves on the outlook (lineup-aware week gain, value over
       replacement, drops at full weight, IR before any drop, protected players), replayed week by week vs actual moves
-- [ ] Engine rebuild: trades with an acceptance check, then cutover
+- [ ] Engine rebuild, phase F: trades on the outlook (both sides valued the same way, fairness on projection and actual
+      form, an acceptance check on what the other manager sees), replayed on past weeks: built and validated, final
+      holdout check pending
+- [ ] Engine rebuild: cutover from the agents
 
 ## License
 

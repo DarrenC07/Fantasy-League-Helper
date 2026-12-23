@@ -181,3 +181,111 @@ def test_follow_ir_and_metrics():
     assert m["policies"]["moves"]["per_add"] == pytest.approx(75 / 6)
     tws.append(mr.TeamWeek(2027, "2026-11-02", 4, DAYS, 100.0, None, None, 0))         # trade week: left out
     assert mr.metrics(tws, ["moves"])["n_team_weeks"] == 3
+
+
+# ---------------- the drop a full roster forces ----------------
+
+def test_forced_drop_is_the_lowest_long_run_value_unprotected_player():
+    # 3 is worth least but protected (actual 26 FP/G vs the best free agent's 12); 2 is the cheapest of the rest.
+    b = board([r(1, fpg=14), r(2, fpg=13), r(3, fpg=26)], [fa(9, fpg=12)], {1: 14, 2: 11, 3: 5, 9: 12})
+    assert mv.forced_drop(b).player_id == 2
+    assert mv.forced_drop(b, keep={2}).player_id == 1                       # the player just activated stays
+    # Long-run value counts the games left, and a player out for the season is worth nothing.
+    b = board([r(1, fpg=14), r(2, fpg=13), r(4, fpg=40, out_for_season=True)], [fa(9, fpg=12)],
+              {1: 14, 2: 11, 4: 40, 9: 12})
+    assert mv.forced_drop(b).player_id == 4
+
+
+def test_forced_drop_when_everyone_is_protected_still_drops_someone():
+    b = board([r(1, fpg=30), r(2, fpg=28)], [fa(9, fpg=5)], {1: 30, 2: 28, 9: 5})
+    assert mv.forced_drop(b).player_id == 2
+    assert mv.forced_drop(b, keep={1, 2}) is None
+
+
+def test_two_healthy_players_on_ir_force_two_different_drops():
+    b = board([r(1), r(2, fpg=6), r(3, fpg=7), r(4, slot="IR", tag="ACTIVE"), r(5, slot="IR", tag="ACTIVE")],
+              [fa(9, fpg=5)], {1: 30, 2: 6, 3: 7, 4: 20, 5: 21, 9: 5}, ir_slots=2)
+    fixes = mv.evaluate(b, 0.25).ir_fixes
+    assert [f.kind for f in fixes] == ["activate_drop", "activate_drop"]
+    assert {f.drop.player_id for f in fixes} == {2, 3}
+
+
+def test_activation_is_proposed_even_when_every_cheap_drop_is_protected():
+    # Seven actives, all well over the wire: the league still forces a drop, so say which one costs least.
+    act = [r(i, fpg=20 + i) for i in range(1, 8)]
+    b = board(act + [r(8, slot="IR", tag="ACTIVE", fpg=35)], [fa(9, fpg=5)],
+              {**{i: 20 + i for i in range(1, 8)}, 8: 35, 9: 5}, cap=7)
+    (fix,) = mv.evaluate(b, 0.25).ir_fixes
+    assert fix.kind == "activate_drop" and fix.drop.player_id == 1
+    assert any("protected" in n for n in fix.notes)
+
+
+# ---------------- replay: paths stay within the roster cap ----------------
+
+def cap_store(end_day: int = 7):
+    """One team, cap 3: players 1, 2, 3 active and 4 on IR on Monday. On Wednesday the manager drops 3 and
+    activates 4. Player 2 is worth the least by the engine's rule (10 FP/G; 3 scores 12); 9 is a free agent."""
+    from tests.test_engine_lineup import NOW, day
+    con = store.connect(":memory:")
+    store.save_scoring(con, {"PTS": 1.0}, NOW, SLOTS)
+    for pid in (1, 2, 3, 4, 9):
+        con.execute("INSERT INTO players(player_id, name, norm_name, eligible_slots) VALUES (?,?,?,?)",
+                    (pid, f"P{pid}", f"p{pid}", json.dumps([0, 4, 11])))
+    pts = {1: 40, 2: 10, 3: 12, 4: 30, 9: 9}
+    for i in range(14):
+        d, gid, per = day(i), 100 + i, i + 1
+        con.execute("INSERT INTO periods VALUES (2027, ?, ?, 1)", (per, d))
+        con.execute("INSERT INTO nba_games VALUES (?, 2027, ?, ?, ?, 1, 2, 100, 90, 'STATUS_FINAL', 2)",
+                    (gid, d, d + "T19:00:00", per))
+        for pid, fp in pts.items():
+            con.execute("INSERT INTO player_games VALUES (?, ?, 2027, 1, 1, 30.0, 1, ?, NULL, NULL)",
+                        (pid, gid, json.dumps({"PTS": fp})))
+        wed = i >= 9
+        slots = {1: 0, 2: 4, 4: 11} if wed else {1: 0, 2: 4, 3: 11, 4: 13}
+        for pid, slot in slots.items():
+            con.execute("INSERT INTO fantasy_lineups VALUES (2027, ?, 10, ?, ?, NULL)", (per, pid, slot))
+        con.execute("INSERT INTO team_period_points VALUES (2027, ?, 10, ?, 60)", (per, 1 if i < 7 else 2))
+    return con
+
+
+def test_replay_paths_drop_someone_when_a_mirrored_activation_overfills_the_roster():
+    from engine.history import History
+    from tests.test_engine_lineup import day
+    con = cap_store()
+    h = History.load(con, {"PTS": 1.0})
+    monday, wed = day(7), day(9)
+    pols = [mr.MovePolicy("quiet", min_score=1e9)]
+    (tw,) = mr.replay(con, h, 2027, [monday], pols, table=StreakTable({}, {}, ()),
+                      shape={"active_cap": 3, "ir_slots": 1, "playoff_teams": 1},
+                      scripted={"script": {10: {monday: (9, None)}}})
+    # Every path holds 1, 3, 4 from Wednesday on: 2 is the forced drop, the activated player stays.
+    assert tw.forced == {"hold": [(wed, 2)], "quiet": [(wed, 2)], "script": [(wed, 2)]}
+    assert tw.policy_moves["script"] == []                      # an add with no drop on a full roster can't be made
+    want = 2 * (40 + 12 + 10) + 5 * (40 + 30 + 12)
+    assert tw.hold_fp == want and tw.policy_fp["quiet"] == want and tw.policy_fp["script"] == want
+    assert tw.actual_fp == 2 * (40 + 12 + 10) + 5 * (40 + 30 + 10)      # the manager's own drop, untouched
+
+
+def test_a_week_with_a_trade_leaves_both_teams_out_of_the_comparison():
+    from engine.history import History
+    from tests.test_engine_lineup import day
+    con = cap_store()
+    # ESPN's trade messages name the teams in from_id / to_id only (for_team is empty).
+    con.execute("INSERT INTO transactions VALUES ('m1', 't1', 2027, ?, 244, 3, NULL, 10, 20, NULL)",
+                (day(8) + "T12:00:00",))
+    h = History.load(con, {"PTS": 1.0})
+    pols = [mr.MovePolicy("quiet", min_score=1e9)]
+    kw = dict(table=StreakTable({}, {}, ()), shape={"active_cap": 3, "ir_slots": 1, "playoff_teams": 1})
+    (tw,) = mr.replay(con, h, 2027, [day(7)], pols, **kw)
+    assert tw.actual_fp is None and tw.actual_ros is None
+    assert mr.metrics([tw], ["quiet"])["n_team_weeks"] == 0
+    (before,) = mr.replay(con, h, 2027, [day(0)], pols, **kw)       # the week before the trade still counts
+    assert before.actual_fp is not None
+
+
+def test_an_injured_free_agent_sets_neither_the_replacement_nor_the_protected_level():
+    from dataclasses import replace
+    hurt = replace(fa(8, fpg=31), tag="OUT", expected_return="2027-01-10")
+    b = board([r(1), r(2), r(3, fpg=26)], [fa(9, fpg=20), hurt], {1: 30, 2: 30, 3: 24, 9: 20, 8: 31})
+    assert mv.protected(b, b.roster[2])                                 # 26 is 3+ over the best healthy one (20)
+    assert mv.over_repl(b, mv._replacement(b), b.roster[2], set()) == (pytest.approx((24 - 20) * 40), "Free 9")
