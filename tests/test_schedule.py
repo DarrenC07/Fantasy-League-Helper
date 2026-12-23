@@ -36,7 +36,7 @@ def test_live_calendar_matches_espn_and_ends_on_final_period():
     assert cal.days(19) == 7                      # R1 = 1 week
     assert cal.days(20) == 14 and cal.days(21) == 14
     assert cal.periods(21)[-1] == FINAL
-    assert cal.matchup_of(50) == 8
+    assert 50 in cal.periods(8)
 
 
 def test_mismatch_with_espn_is_not_verified():

@@ -79,10 +79,6 @@ class StreakTable:
             return self.rates[key]
         return STATUS_PRIOR["ACTIVE"] if streak == 0 else 0.5 ** min(streak, 5)    # empty table (tests, day one)
 
-    def to_json(self) -> dict:
-        return {"seasons": list(self.seasons),
-                "rates": [[b, t, round(r, 4), self.counts.get((b, t), 0)] for (b, t), r in sorted(self.rates.items())]}
-
 
 def absence_streak(view: View, player_id: int, season: int, team: int) -> tuple[int, float]:
     """(straight team games he missed up to the cut-off, his FP/G this season). Counts the team's final games after

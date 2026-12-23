@@ -25,7 +25,6 @@ from engine.news import mark_duplicates
 
 POOL_LIMIT = 1000           # every NBA player ESPN lists (rostered, free agents, waivers): ~1000 entries
 CARD_CHUNK = 50
-KONA_CHUNK = 250
 FEED_PAGE = 1000            # topics per feed request (a full page reached Oct 31 on Dec 18)
 PUBLIC_SEASON = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/fba/seasons/{season}/segments/0/leaguedefaults/3"
 SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={d:%Y%m%d}"
@@ -62,17 +61,6 @@ def fetch_cards(league, ids: list[int], top_periods: int, seasons: tuple[int, ..
         out += _kona(league, {"filterIds": {"value": chunk},
                               "filterStatsForTopScoringPeriodIds": {"value": top_periods, "additionalValue": extra}},
                      view="kona_playercard")
-    return out
-
-
-def fetch_season_totals(league, ids: list[int], season: int) -> list[dict]:
-    out = []
-    for i in range(0, len(ids), KONA_CHUNK):
-        # No "limit" key here: with filterIds it gives HTTP 400.
-        out += _kona(league, {"filterIds": {"value": ids[i:i + KONA_CHUNK]},
-                              "filterStatsForExternalIds": {"value": [season]},
-                              "filterStatsForSourceIds": {"value": [0]},
-                              "filterStatsForSplitTypeIds": {"value": [0]}})
     return out
 
 

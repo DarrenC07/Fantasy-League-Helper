@@ -162,10 +162,6 @@ class StandingRow:
     top5: int
 
     @property
-    def league_pts(self) -> int:
-        return self.wins
-
-    @property
     def h2h_wins(self) -> int:
         return self.wins - self.top5
 
@@ -449,10 +445,6 @@ class WatchReport:
     @property
     def flagged(self) -> list[str]:
         return [f"{tr.describe()}: {'; '.join(fl)}" for tr, fl in self.trades if fl] + self.handoffs
-
-    @property
-    def my_row(self) -> tuple[int, StandingRow] | None:
-        return next(((i, r) for i, r in enumerate(self.standings, 1) if r.team == self.me), None)
 
 
 def player_values(league, year: int, week_periods: list[int], today: int) -> dict[str, PlayerValue]:

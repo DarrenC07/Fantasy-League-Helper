@@ -28,9 +28,6 @@ class MatchupCalendar:
     def remaining(self, matchup: int, from_period: int) -> list[int]:
         return [p for p in self.periods(matchup) if p >= from_period]
 
-    def matchup_of(self, period: int) -> int | None:
-        return next((m for m, ps in self.periods_by_matchup.items() if period in ps), None)
-
 
 def calendar_weeks(first_date: date, final_period: int) -> list[list[int]]:
     """Periods 1..final grouped into Mon-Sun weeks (period 1 = first_date)."""

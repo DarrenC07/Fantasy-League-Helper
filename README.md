@@ -72,7 +72,7 @@ NBA stats aren't final until the last game of the night ends, and each player's 
 | Data | `espn-api` plus raw ESPN endpoints; RotoWire and NBC Sports news pages and feeds |
 | Modeling | SciPy (Hungarian algorithm), custom projection, availability, and valuation models |
 | Delivery | Discord webhooks, Windows Task Scheduler |
-| Testing | pytest (152 unit tests) |
+| Testing | pytest |
 
 ## Project structure
 
@@ -82,7 +82,7 @@ core/      league settings, scoring, ESPN client, projection, consistency, timin
 agents/    lineup optimizer, waiver scout, IR options, trade analyst, league watcher,
            live alerts, news (ESPN + web), projection adjustments, action tracker, orchestrator
 engine/    the rebuilt engine (in progress): SQLite store, ESPN backfill, daily recorder, backtest harness,
-           per-game projection, P(plays), lineup optimizer and lineup replay
+           per-game projection, P(plays), lineup optimizer, add/drop and IR moves, replays of past decisions
 scripts/   command-line entry points, Task Scheduler wrappers, and scheduler.py (host runner)
 deploy/    Dockerfile, docker-compose.yml and a systemd unit for running it on a server
 tests/     unit tests on synthetic rosters, game logs, feeds and news
@@ -152,7 +152,7 @@ Scheduling on a server: `python scripts/scheduler.py` runs all three jobs in one
 ## Testing
 
 ```bash
-python -m pytest -q                       # 214 unit tests on synthetic rosters, game logs, feeds and news
+python -m pytest -q                       # unit tests on synthetic rosters, game logs, feeds and news
 python scripts/leak_scan.py --history     # checks tracked files and every commit for secrets and private league names
 ```
 

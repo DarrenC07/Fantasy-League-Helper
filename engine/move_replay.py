@@ -39,7 +39,6 @@ ROS_DAYS = 14
 POOL_SIZE = 60                 # pool players (by season FP/G, 3+ games) the engine looks at each day
 BOOT_SEED = 13
 TRADE_TYPES = (244,)
-ADD_TYPES = (178, 180)
 DROP_TYPES = (179, 181, 239)
 
 SCHEMA = """
