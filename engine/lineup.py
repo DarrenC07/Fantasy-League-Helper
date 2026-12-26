@@ -14,7 +14,7 @@ steady player from a streaky one at the same projection; the player's own spread
 `day_outlook()` is shared by the live plan and the replay (engine/replay.py), so both see the same numbers.
 """
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from statistics import fmean
 
 import numpy as np
@@ -23,6 +23,7 @@ from scipy.optimize import linear_sum_assignment
 from engine.availability import Avail, StreakTable, absence_streak, p_plays
 from engine.backtest import Model, Pred
 from engine.history import History, Target, TeamGame, View, week_of
+from engine.news_tags import NEWS_RATE, SITS
 
 KEEP_BONUS = 1e-3          # tie-break: keep a player in his current slot (no pointless shuffles)
 FILL_BONUS = 1e-6          # a player with a game (even projected at 0) beats an empty slot
@@ -147,11 +148,19 @@ def known_team_out(view: View, hist: History, season: int, team: int) -> tuple[i
 def day_outlook(hist: History, view: View, model: Model, table: StreakTable, player_ids, season: int, day: str,
                 period: int | None, tags: dict | None = None, returns: dict | None = None,
                 teams: dict | None = None, tag_date: str | None = None,
-                cleared: set | None = None, team_out: bool = True) -> dict[int, Outlook]:
+                cleared: set | None = None, team_out: bool = True,
+                news: dict[int, str] | None = None) -> dict[int, Outlook]:
     """Outlook of each player's game on `day`, from stats through `view.through`. `tags` = injury tag per player
     read on `tag_date` (default `day`); `returns` = expected return dates; `teams` = known NBA team per player
-    (live roster), else the last team he appeared for; `cleared` = players just cleared from an injury tag."""
+    (live roster), else the last team he appeared for; `cleared` = players just cleared from an injury tag; `news` =
+    every NBA player's news tag for his game on `day` (engine/news_tags.day_tags): it sets P(plays) ahead of the injury tag,
+    and says which teammates sit tonight or are back."""
     tags, returns, teams, cleared = tags or {}, returns or {}, teams or {}, cleared or set()
+    news = news or {}
+    sits_for: dict[int | None, set[int]] = {}
+    for q, tag in news.items():
+        if tag in SITS:
+            sits_for.setdefault(teams.get(q) or team_on(view, hist, q, season, day), set()).add(q)
     tag_date = tag_date or day
     out: dict[int, Outlook] = {}
     tm_out: dict[int, tuple[int, ...]] = {}
@@ -162,13 +171,20 @@ def day_outlook(hist: History, view: View, model: Model, table: StreakTable, pla
             out[pid] = Outlook(pid, None, None, None, None)
             continue
         if team not in tm_out:
-            tm_out[team] = tuple(q for q in known_team_out(view, hist, season, team)
-                                 if tags.get(q) in (None, "OUT", "SUSPENSION", "INJURY_RESERVE", "DOUBTFUL")) \
-                if team_out else ()
+            tm_out[team] = tuple(sorted(
+                {q for q in known_team_out(view, hist, season, team) if q not in news
+                 and tags.get(q) in (None, "OUT", "SUSPENSION", "INJURY_RESERVE", "DOUBTFUL")}
+                | sits_for.get(team, set()))) if team_out else ()
         streak, fpg = absence_streak(view, pid, season, team)
-        av = p_plays(table, streak, fpg, tags.get(pid), day, tag_date, returns.get(pid), pid in cleared)
+        if pid in news:
+            tag = news[pid]
+            p = NEWS_RATE[tag] if tag in NEWS_RATE else table.rate(streak + 1 if tag == "MISSING" else 0, fpg)
+            av = Avail(p, f"news:{tag}", True)
+        else:
+            av = p_plays(table, streak, fpg, tags.get(pid), day, tag_date, returns.get(pid), pid in cleared)
         t = Target(pid, tg.game_id, season, day, period, week_of(day), team, tg.opp, tg.home,
-                   tags.get(pid), tuple(q for q in tm_out[team] if q != pid), "ongoing_at_cutoff")
+                   tags.get(pid), tuple(q for q in tm_out[team] if q != pid),
+                   "news" if news and day == tag_date else "ongoing_at_cutoff")
         pred = (model.predict(view, t) if view.games(pid, season) else None) or fallback_pred(view, pid, season)
         out[pid] = Outlook(pid, tg, av, pred, own_floor(view, pid, season, pred.fp) if pred else None)
     return out
@@ -230,6 +246,13 @@ class LineupPlan:
                     if self.unverified_tags else []))
 
 
+def final_day(period_day: dict[int, str], final_through: int, day: str) -> str:
+    """The last day whose stats a decision about `day` may use: the latest game day up to period `final_through`
+    (days without games have no period in the store), never `day` itself."""
+    before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    return min(before, max((d for p, d in period_day.items() if p <= final_through), default=before))
+
+
 def plan_live(con, league, team, win, now: datetime, hist: History | None = None, model: Model | None = None,
               table: StreakTable | None = None, floor_w: float = FLOOR_W) -> LineupPlan:
     """The engine's lineup for `win.target_period` (core.timing.decision_window), from the store's history (stats
@@ -241,13 +264,9 @@ def plan_live(con, league, team, win, now: datetime, hist: History | None = None
 
     hist = hist or History.load(con, current().scoring)
     season = max(hist.seasons)
-    day_row = con.execute("SELECT date FROM periods WHERE season = ? AND period = ?",
-                          (season, win.target_period)).fetchone()
-    through_row = con.execute("SELECT date FROM periods WHERE season = ? AND period = ?",
-                              (season, win.stats_final_through)).fetchone()
-    day = day_row[0]
-    through = through_row[0] if through_row else day
-    view = hist.view(min(through, day))
+    pday = dict(con.execute("SELECT period, date FROM periods WHERE season = ?", (season,)).fetchall())
+    day = pday[win.target_period]
+    view = hist.view(final_day(pday, win.stats_final_through, day))
     model = model or warm(Projection(), hist, view.through)
     table = table or StreakTable.fit(hist, tuple(s for s in hist.seasons if s < season))
     active = [p for p in team.roster if p.lineupSlot != "IR"]
@@ -301,8 +320,6 @@ def _pro_team_id(player) -> int | None:
 def warm(model: Model, hist: History, through: str, weeks: int = 4) -> Model:
     """Walk the projection over the last `weeks` complete weeks before `through` (predict, then learn from the
     outcomes), so its range is calibrated the way the backtest's was. Returns the model."""
-    from datetime import date, timedelta
-
     from engine import backtest as bt
     season = max(hist.seasons)
     end = date.fromisoformat(through)

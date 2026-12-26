@@ -423,7 +423,7 @@ def per_game_value(o: Outlook | None, table: StreakTable, a: Asset) -> float:
     fpg = a.fpg or o.pred.fp
     p = table.rate(0, fpg)
     fringe = fpg < TIERS[0] or a.status != "ROSTER"     # a free agent on a streak: unknown injury, keep the risk
-    if fringe and o.avail is not None and not o.avail.source.startswith(("tag:", "back from")) and o.avail.p < p:
+    if fringe and o.avail is not None and not o.avail.source.startswith(("tag:", "back from", "news:")) and o.avail.p < p:
         p = o.avail.p
     return p * o.pred.fp
 
@@ -465,15 +465,17 @@ def fill_board(hist, view, model, table: StreakTable, season: int, day: str, day
                tags: dict | None = None, returns: dict | None = None, teams: dict | None = None,
                tag_date: str | None = None, cleared: set | None = None, period_of: dict | None = None,
                ros_until: str | None = None, floor_w: float = FLOOR_W, form_cap: bool = FORM_CAP,
-               ros_team_out: bool = True) -> Board:
+               ros_team_out: bool = True, news: dict[str, dict[int, str]] | None = None) -> Board:
     """Outlooks for every remaining matchup day (engine/lineup.day_outlook: stats through `view.through`), each
-    player's long-run per-game value and his team's games after the matchup. Shared by the live plan and the replay."""
+    player's long-run per-game value and his team's games after the matchup. Shared by the live plan and the replay.
+    `news` = day -> news tags (engine/news_tags.day_tags); a day it doesn't have reads the injury tags."""
     from engine.lineup import day_outlook, team_on
+    news = news or {}
     tags, returns, teams, period_of = tags or {}, returns or {}, dict(teams or {}), period_of or {}
     everyone = roster + pool
     ids = [a.player_id for a in everyone]
     outlooks = {d: day_outlook(hist, view, model, table, ids, season, d, period_of.get(d), tags, returns, teams,
-                               tag_date or day, cleared) for d in days}
+                               tag_date or day, cleared, news=news.get(d)) for d in days}
     per_game, ros_games, ros_days = {}, {}, {}
     last = days[-1] if days else day
     for a in everyone:
@@ -491,7 +493,7 @@ def fill_board(hist, view, model, table: StreakTable, season: int, day: str, day
     for d, pids in ros_days.items():
         looks = {pid: outlooks[d][pid] for pid in pids} if d in outlooks and ros_team_out else day_outlook(
             hist, view, model, table, pids, season, d, period_of.get(d), tags, returns, teams, tag_date or day,
-            cleared, team_out=ros_team_out)
+            cleared, team_out=ros_team_out, news=news.get(d))
         for pid in pids:
             a = by_id[pid]
             v = per_game_value(looks[pid], table, a)
@@ -681,7 +683,7 @@ def live_board(con, league, players: list, win, hist=None, model=None, table: St
     from core.league_settings import current
     from core.schedule import remaining_matchup_periods
     from engine.history import History
-    from engine.lineup import _pro_team_id, warm
+    from engine.lineup import _pro_team_id, final_day, warm
     from engine.projection import Projection
 
     s = current()
@@ -689,8 +691,7 @@ def live_board(con, league, players: list, win, hist=None, model=None, table: St
     season = max(hist.seasons)
     pday = {p: d for p, d in con.execute("SELECT period, date FROM periods WHERE season = ?", (season,))}
     day = pday[win.target_period]
-    through = pday.get(win.stats_final_through, day)
-    view = hist.view(min(through, day))
+    view = hist.view(final_day(pday, win.stats_final_through, day))
     model = model or warm(Projection(), hist, view.through)
     table = table or StreakTable.fit(hist, tuple(x for x in hist.seasons if x < season))
     periods = [p for p in remaining_matchup_periods(league, date.fromisoformat(pday[league.scoringPeriodId]))

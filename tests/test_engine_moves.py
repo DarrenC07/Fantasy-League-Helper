@@ -289,3 +289,68 @@ def test_an_injured_free_agent_sets_neither_the_replacement_nor_the_protected_le
     b = board([r(1), r(2), r(3, fpg=26)], [fa(9, fpg=20), hurt], {1: 30, 2: 30, 3: 24, 9: 20, 8: 31})
     assert mv.protected(b, b.roster[2])                                 # 26 is 3+ over the best healthy one (20)
     assert mv.over_repl(b, mv._replacement(b), b.roster[2], set()) == (pytest.approx((24 - 20) * 40), "Free 9")
+
+
+# ---------------- replay: the path's own IR moves ----------------
+
+def ir_store(back: int):
+    """One team, cap 3, one IR slot, full of 1 (40 FP), 2 (20) and 3 (22); 9 (15) is a free agent. 1 is tagged OUT from
+    Monday and sits until day `back`, when he is ACTIVE and plays. The manager leaves him on the bench all week."""
+    from tests.test_engine_lineup import NOW, day
+    con = store.connect(":memory:")
+    store.save_scoring(con, {"PTS": 1.0}, NOW, SLOTS)
+    for pid in (1, 2, 3, 9):
+        con.execute("INSERT INTO players(player_id, name, norm_name, eligible_slots) VALUES (?,?,?,?)",
+                    (pid, f"P{pid}", f"p{pid}", json.dumps([0, 4, 11])))
+    for i in range(14):
+        d, gid, per = day(i), 100 + i, i + 1
+        con.execute("INSERT INTO periods VALUES (2027, ?, ?, 1)", (per, d))
+        con.execute("INSERT INTO nba_games VALUES (?, 2027, ?, ?, ?, 1, 2, 100, 90, 'STATUS_FINAL', 2)",
+                    (gid, d, d + "T19:00:00", per))
+        sits = 7 <= i < back
+        for pid, fp in {1: 40, 2: 20, 3: 22, 9: 15}.items():
+            if not (pid == 1 and sits):
+                con.execute("INSERT INTO player_games VALUES (?, ?, 2027, 1, 1, 30.0, 1, ?, NULL, NULL)",
+                            (pid, gid, json.dumps({"PTS": fp})))
+        for pid, slot in {1: 12, 2: 4, 3: 11}.items():
+            con.execute("INSERT INTO fantasy_lineups VALUES (2027, ?, 10, ?, ?, NULL)", (per, pid, slot))
+        con.execute("INSERT INTO team_period_points VALUES (2027, ?, 10, ?, 60)", (per, 1 if i < 7 else 2))
+        if i >= 7:
+            snap = con.execute("INSERT INTO snapshots(kind, season, period, taken_at) VALUES ('pre_lock', 2027, ?, ?)",
+                               (per, d + "T17:45:00")).lastrowid
+            con.execute("INSERT INTO player_status(snap_id, player_id, injury_status, expected_return) VALUES (?,1,?,?)",
+                        (snap, "OUT" if sits else "ACTIVE", day(back) if sits else None))
+    return con
+
+
+def ir_week(back: int):
+    from engine.history import History
+    from tests.test_engine_lineup import day
+    con = ir_store(back)
+    (tw,) = mr.replay(con, History.load(con, {"PTS": 1.0}), 2027, [day(7)], [mr.POLICIES["moves"]],
+                      table=StreakTable({}, {}, ()), shape={"active_cap": 3, "ir_slots": 1, "playoff_teams": 1})
+    return tw
+
+
+def test_a_player_the_engine_put_on_ir_stays_there_while_he_is_out():
+    from tests.test_engine_lineup import day
+    tw = ir_week(back=14)
+    assert [m[:3] for m in tw.policy_moves["moves"]] == [(day(7), 9, 1)]        # IR 1, add 9: nobody dropped
+    assert "moves" not in tw.forced
+    assert tw.policy_fp["moves"] == 7 * (20 + 22 + 15)
+
+
+def test_a_player_the_engine_put_on_ir_comes_back_when_he_is_healthy():
+    from tests.test_engine_lineup import day
+    tw = ir_week(back=11)
+    assert tw.forced["moves"] == [(day(11), 9)]                 # the roster is full again: the cheapest one goes
+    assert tw.policy_fp["moves"] == 4 * (20 + 22 + 15) + 3 * (40 + 20 + 22)
+
+
+def test_a_mirrored_ir_move_needs_an_open_ir_slot_on_the_path():
+    path = {1: "IR", 2: "BE", 3: "BE"}                      # 1 was put there by the path's own move
+    assert mr._follow_ir(path, {1: "BE", 2: "IR", 3: "BE"}, {1}, ir_slots=1) == set()
+    assert path == {1: "IR", 2: "BE", 3: "BE"}              # no room: 2 stays active, as ESPN would have it
+    path = {1: "IR", 2: "BE"}
+    assert mr._follow_ir(path, {2: "IR", 1: "BE"}, set(), ir_slots=1) == {1}
+    assert path == {1: "BE", 2: "IR"}                       # the manager's swap: the slot is freed first

@@ -472,3 +472,11 @@ MODELS = {"season_avg": SeasonAverage, "recent_avg": RecentAverage}
 from engine.projection import REGISTRY as _REGISTRY  # noqa: E402  (the projection engine's models)
 
 MODELS.update(_REGISTRY)
+
+
+def _minutes_model() -> Model:
+    from engine.minutes import MinutesProjection      # it imports this module
+    return MinutesProjection()
+
+
+MODELS["engine_min"] = _minutes_model

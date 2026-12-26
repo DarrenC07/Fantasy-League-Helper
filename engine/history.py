@@ -224,6 +224,14 @@ class View:
         sched = self._h.team_sched.get((season, team), [])
         return sched[:bisect_right(self._h._tdates.get((season, team), []), self.through)]
 
+    def before(self, d: str) -> "View":
+        """An earlier view: history as known the day before `d` (never later than this one)."""
+        return View(self._h, min(self.through, day_before(d)))
+
+    def absentees(self, season: int, team: int, tg: TeamGame) -> tuple[int, ...]:
+        """Who sat one of the team's past games (History.team_out); nothing for a game after the cut-off."""
+        return self._h.team_out(season, team, tg.game_id, tg.date) if tg.date <= self.through else ()
+
     def game_players(self, game_id: int) -> list[Game]:
         rows = self._h.by_game.get(game_id, [])
         return list(rows) if rows and rows[0].date <= self.through else []

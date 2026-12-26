@@ -9,7 +9,9 @@ For each team-week (Monday to Sunday) three roster paths start from the team's r
   day, the league's per-period acquisition limit). Its rosters carry through the week.
 The manager's IR moves are mirrored on every path (`_follow_ir`). When a mirrored activation leaves a path over the
 active cap, it drops someone the way the league would make it: engine/moves.forced_drop (lowest long-run value,
-unprotected), one rule for the hold, engine and scripted paths (`TeamWeek.forced`).
+unprotected), one rule for the hold, engine and scripted paths (`TeamWeek.forced`). A player the engine itself sent to
+IR stays there, whatever slot the manager has him in, until he is healthy: his tag says so or, on a day with no
+recorded tag, he played his team's last game.
 Every path is scored with the hindsight-best lineup each day on actual box scores (managers set near-best lineups;
 the lineup replay measures that part separately), so the comparison isolates roster moves:
 - week gain = path FP - hold FP over the week's days;
@@ -18,7 +20,8 @@ the lineup replay measures that part separately), so the comparison isolates ros
 Intervals: 90% bootstrap, team-weeks resampled.
 
 Information before each decision: stats through the day before (History.view), injury tags and return dates only
-where the recorder has them (Dec 18 2026 on), the pool = players on no fantasy roster the day before (players
+where the recorder has them (Dec 18 2026 on) or, for policies with `news`, as the headlines had them NEWS_LEAD before
+the day's first tip (engine/news_tags, back to opening night), the pool = players on no fantasy roster the day before (players
 dropped the day before are on waivers: they count from the next day). The pool's later claims by other teams are
 ignored (a small optimism for the engine; the actual path faces them).
 """
@@ -31,12 +34,13 @@ import numpy as np
 from espn_api.basketball.constant import POSITION_MAP
 
 from engine import store
-from engine.availability import StreakTable, recently_tagged
+from engine.availability import StreakTable, absence_streak, recently_tagged
 from engine.backtest import MODELS, _draws
 from engine.history import History, day_before
 from engine.lineup import Cand, optimize
-from engine.moves import ROS_WEIGHTS, Asset, Board, evaluate, fill_board, forced_drop, ros_weight
-from engine.replay import _eligible, _period_days, _team_on_or_after, starter_slots
+from engine.news_tags import NewsTags
+from engine.moves import IR_TAGS, ROS_WEIGHTS, Asset, Board, evaluate, fill_board, forced_drop, ros_weight
+from engine.replay import NEWS_LEAD, _eligible, _period_days, _team_on_or_after, starter_slots
 
 ROS_DAYS = 14
 POOL_SIZE = 60                 # pool players (by season FP/G, 3+ games) the engine looks at each day
@@ -66,9 +70,10 @@ class MovePolicy:
     form_cap: bool = False
     ros_team_out: bool = True
     model: str = "engine"
+    news: bool = False                 # injury status, timelines and tonight's absences from the news headlines
 
     def params(self) -> dict:
-        return {"ros_w": self.ros_w, "min_score": self.min_score, "drop_w": self.drop_w, "repl_rank": self.repl_rank,
+        return {**({"news": True} if self.news else {}), "ros_w": self.ros_w, "min_score": self.min_score, "drop_w": self.drop_w, "repl_rank": self.repl_rank,
                 "ros_mode": self.ros_mode, "min_edge": self.min_edge, "form_cap": self.form_cap,
                 "ros_team_out": self.ros_team_out, "model": self.model}
 
@@ -82,6 +87,8 @@ POLICIES = {
     "moves_w15": MovePolicy("moves_w15", min_score=20.0, ros_w=0.15),
     "moves_w40": MovePolicy("moves_w40", min_score=20.0, ros_w=0.40),
     "moves_r3": MovePolicy("moves_r3", min_score=20.0, repl_rank=3),
+    "moves_news": MovePolicy("moves_news", min_score=20.0, news=True),
+    "moves_min_news": MovePolicy("moves_min_news", min_score=20.0, model="engine_min", news=True),
 }
 
 
@@ -195,6 +202,7 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
     real = Realized(hist, season, elig, slots)
     outcomes = hist.outcomes(season)
     status_rows = _returns_by_period(con, season)
+    headlines = NewsTags.load(con) if any(p.news for p in policies) else None
     season_players = [pid for pid, gs in hist.by_player.items() if any(g.season == season for g in gs)]
     out: list[TeamWeek] = []
     for wk in sorted(set(weeks)):
@@ -235,6 +243,7 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
         fp_acc = {k: 0.0 for k in state}
         moved = {k: [] for k in state}
         dropped = {k: set() for k in state}
+        own_ir = {k: set() for k in state}          # players the path's own moves put on IR
         for i, d in enumerate(days):
             period = day_period[d]
             view = hist.view(day_before(d))
@@ -247,27 +256,44 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
             pool_ids = _pool(view, season, season_players, on_roster)
             everyone = {p for st in state.values() for p in st} | set(pool_ids)
             teams_now = {p: tm for p in everyone if (tm := _team_on_or_after(hist, p, season, d))}
-            assets = {p: _asset(p, names, elig, view, season, tags, rets, ofs, d) for p in everyone}
+            known = {False: (tags, rets, None)}         # policy.news -> (tags, return dates, news per day)
+            if headlines:
+                first_tip = min((tg.tip for tm in set(teams_now.values()) for tg in hist.team_sched[(season, tm)]
+                                 if tg.date == d), default=d)
+                known[True] = _news_status(headlines, datetime.fromisoformat(first_tip) - NEWS_LEAD, days[i:], tags,
+                                           rets)
+            assets_by = {n: {p: _asset(p, names, elig, view, season, tg, rt, ofs, d) for p in everyone}
+                         for n, (tg, rt, _) in known.items()}
             filled: dict[tuple, Board] = {}
 
             def board_for(key, pol) -> Board:
                 """The path's own roster on the day's outlooks (shared by every path valued the same way)."""
-                how = (pol.model, pol.form_cap, pol.ros_team_out)
+                how = (pol.model, pol.form_cap, pol.ros_team_out, pol.news)
+                assets, (k_tags, k_rets, k_news) = assets_by[pol.news], known[pol.news]
                 if how not in filled:
                     filled[how] = fill_board(
                         hist, view, models[pol.model], table, season, d, days[i:], slots,
                         [assets[p] for p in everyone if p not in pool_ids],
-                        [_as_pool(assets[p], p in waivers, d) for p in pool_ids], cap, ir_slots, tags, rets,
+                        [_as_pool(assets[p], p in waivers, d) for p in pool_ids], cap, ir_slots, k_tags, k_rets,
                         teams_now, d, cleared, {x: day_period[x] for x in days[i:]}, form_cap=pol.form_cap,
-                        ros_team_out=pol.ros_team_out)
+                        ros_team_out=pol.ros_team_out, news=k_news)
                 shared = filled[how]
                 taken = {p for (pn, _), st in state.items() if pn == key[0] for p in st}
                 pool = [a for a in shared.pool if a.player_id not in taken and a.player_id not in dropped[key]]
                 return Board(d, days[i:], tuple(slots), [_with_slot(assets[p], s) for p, s in state[key].items()],
                              pool, shared.outlooks, shared.per_game, shared.ros_games, cap, ir_slots)
 
+            def healthy(p, tags) -> bool:
+                if tags.get(p) is not None:
+                    return tags[p] not in IR_TAGS
+                return p in teams_now and absence_streak(view, p, season, teams_now[p])[0] == 0
+
             def follow_ir(key, pol) -> None:
-                back = _follow_ir(state[key], rosters[period].get(key[1], {}))
+                back = _follow_ir(state[key], rosters[period].get(key[1], {}), own_ir[key], ir_slots)
+                for p in [p for p in own_ir[key] if healthy(p, known[pol.news][0])]:
+                    own_ir[key].discard(p)
+                    state[key][p] = "BE"
+                    back.add(p)
                 while _n_active(state[key]) > cap and (out_p := forced_drop(board_for(key, pol), keep=back)):
                     del state[key][out_p.player_id]
                     dropped[key].add(out_p.player_id)
@@ -297,6 +323,7 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
                                 dropped[key].add(x.player_id)
                         if best.to_ir:
                             roster[best.to_ir.player_id] = "IR"
+                            own_ir[key].add(best.to_ir.player_id)
                         out_p = best.drop or best.to_ir
                         moved[key].append((d, a.player_id, out_p.player_id if out_p else None, round(best.score, 1),
                                            round(best.week_gain, 1), round(best.ros_add, 1),
@@ -366,19 +393,35 @@ def _n_active(roster: dict[int, str]) -> int:
     return len(_active_ids(roster))
 
 
-def _follow_ir(path: dict[int, str], actual: dict[int, str]) -> set[int]:
+def _follow_ir(path: dict[int, str], actual: dict[int, str], own: set[int] | None = None,
+               ir_slots: int | None = None) -> set[int]:
     """Apply the manager's IR slot changes to a path's roster (players on both): IR moves are not the add/drop
-    decision being compared, and a player back from IR should count on every path alike. Returns the players it
+    decision being compared, and a player back from IR should count on every path alike. `own` = players the path put
+    on IR itself: the manager's active slot doesn't bring them back; once he uses IR for them too, they follow him.
+    A move to IR needs an open slot on the path (`ir_slots`), after the activations. Returns the players it
     activated: the caller makes room for them when the path is over the cap."""
+    own = own if own is not None else set()
     back = set()
     for p, s in actual.items():
-        if p in path:
-            if s == "IR" and path[p] != "IR":
+        if s != "IR" and path.get(p) == "IR" and p not in own:
+            path[p] = "BE"
+            back.add(p)
+    for p, s in actual.items():
+        if s == "IR" and p in path:
+            own.discard(p)
+            if path[p] != "IR" and (ir_slots is None or sum(x == "IR" for x in path.values()) < ir_slots):
                 path[p] = "IR"
-            elif s != "IR" and path[p] == "IR":
-                path[p] = "BE"
-                back.add(p)
     return back
+
+
+def _news_status(headlines: NewsTags, when: datetime, days: list[str], tags: dict, rets: dict):
+    """What the headlines published by `when` say, in the shape of a pre-lock snapshot: (injury tag per player, return
+    dates, news tags per day). A recorded tag or date, where there is one, wins."""
+    news = {d: headlines.day_tags(d, when) for d in days}
+    as_tag = {"OUT": "OUT", "DOUBTFUL": "DAY_TO_DAY", "QUESTIONABLE": "DAY_TO_DAY", "PROBABLE": "ACTIVE",
+              "AVAILABLE": "ACTIVE"}
+    return {**{p: as_tag[t] for p, t in news[days[0]].items() if t in as_tag}, **tags}, \
+        {**headlines.returns(when), **rets}, news
 
 
 def _monday(d: str) -> str:

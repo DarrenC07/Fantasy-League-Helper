@@ -29,7 +29,7 @@ ACTIVE_ADDS = 4         # "active" scope: teams with this many actual adds in th
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--policies", default="moves,moves_bar0,moves_bar10,moves_bar30,moves_symdrop,moves_w15,moves_w40")
+    ap.add_argument("--policies", default="moves,moves_news,moves_min_news,moves_bar0,moves_bar10,moves_bar30,moves_symdrop,moves_w15,moves_w40")
     ap.add_argument("--base", default="moves")
     ap.add_argument("--holdout", action="store_true")
     ap.add_argument("--phase", default="")

@@ -106,6 +106,13 @@ def test_day_outlook_uses_only_stats_before_the_day():
     assert looks[7].game is None and looks[7].ev == 0.0          # unknown player: no team, no game
 
 
+def test_stats_cut_off_after_a_day_without_games():
+    days = {64: "2026-12-22", 65: "2026-12-23", 67: "2026-12-25", 68: "2026-12-26"}     # no games on Dec 24 (66)
+    assert lu.final_day(days, 65, "2026-12-26") == "2026-12-23"
+    assert lu.final_day(days, 66, "2026-12-26") == "2026-12-23"         # not the day being decided
+    assert lu.final_day({1: "2026-10-20"}, 0, "2026-10-20") == "2026-10-19"
+
+
 # ---------------- replay ----------------
 
 def replay_store():

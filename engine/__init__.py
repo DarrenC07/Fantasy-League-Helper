@@ -12,5 +12,7 @@ Phase E: `engine.moves` (add/drop and IR moves, live plan), `engine.move_replay`
 managers' actual moves and the old scout's picks).
 Phase F: `engine.trades` (both sides' value, fairness, acceptance, suggestions, live plan), `engine.trade_replay`
 (past weeks' suggestions followed for both teams).
+Challengers, judged on the phase F holdout: `engine.news_tags` (pre-game injury tags rebuilt from news headlines),
+`engine.minutes` (projected minutes from who is out).
 Read-only toward ESPN.
 """

@@ -10,6 +10,10 @@ Measures, per policy: FP per team-day vs the actual lineup and vs hindsight (90%
 resampled), share of the hindsight gap closed, and "start the right player" %: on contested days (more players
 with a game than starting slots), the share of the hindsight-best starters the lineup also started.
 
+News policies (engine/news_tags: the injury tag as the headlines had it at that moment, back to opening night):
+`engine_news` decides once, NEWS_LEAD before the day's first tip; `engine_news_recheck` decides again NEWS_LEAD before
+every later tip, with the players whose games have begun locked in place, as the live re-checks do.
+
 Policies share a projection model (and its walk-forward fits); they differ in P(plays) use and the floor weight.
 Projection models are fitted week by week on outcomes before the week, as in the backtest (engine/backtest.py).
 """
@@ -24,10 +28,12 @@ from engine import store
 from engine.availability import StreakTable, recently_tagged
 from engine.backtest import MODELS, _draws
 from engine.history import History, day_before
-from engine.lineup import Cand, cands_from, day_outlook, optimize
+from engine.lineup import Cand, Lineup, cands_from, day_outlook, optimize
+from engine.news_tags import NewsTags
 
 IR_SLOT, BENCH_SLOT = "IR", "BE"
 BOOT_SEED = 11
+NEWS_LEAD = timedelta(minutes=45)      # decide this long before a tip: the live re-checks' lead (core/run_schedule)
 
 REPLAY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS lineup_replays (
@@ -46,9 +52,12 @@ class Policy:
     #                                game; "oracle": P = 1 if he played, else 0 (a DIAGNOSTIC that sees the outcome:
     #                                what perfect availability news would be worth; never a decision policy)
     floor_w: float = 0.0
+    news: bool = False             # read the news tags published by NEWS_LEAD before the day's first tip
+    recheck: bool = False          # with news: decide again NEWS_LEAD before every later tip
 
     def params(self) -> dict:
-        return {"model": self.model, "p_source": self.p_source, "floor_w": self.floor_w}
+        out = {"model": self.model, "p_source": self.p_source, "floor_w": self.floor_w}
+        return {**out, "news": True, "recheck": self.recheck} if self.news else out
 
 
 POLICIES = {
@@ -57,6 +66,9 @@ POLICIES = {
     "engine_no_p": Policy("engine_no_p", p_source="none"),
     "season_avg": Policy("season_avg", model="season_avg"),
     "oracle_p": Policy("oracle_p", p_source="oracle"),
+    "engine_news": Policy("engine_news", floor_w=0.1, news=True),
+    "engine_min_news": Policy("engine_min_news", model="engine_min", floor_w=0.1, news=True),
+    "engine_news_recheck": Policy("engine_news_recheck", floor_w=0.1, news=True, recheck=True),
 }
 
 
@@ -137,6 +149,7 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Pol
         "SELECT period, team_id, points FROM team_period_points WHERE season = ?", (season,))}
     all_teams = sorted({t for _, t in rosters})
     teams = teams or all_teams
+    news_tags = NewsTags.load(con) if any(p.news for p in policies) else None
     outcomes = hist.outcomes(season)
     actual_fp: dict[tuple[int, str], float] = {}
     played: set[tuple[int, str]] = set()
@@ -164,10 +177,13 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Pol
                     continue
                 pids = [pid for pid, _ in roster]
                 teams_now = {p: t for p in pids if (t := _team_on_or_after(hist, p, season, day))}
-                looks = {name: day_outlook(hist, view, m, table, pids, season, day, period,
-                                           {p: tags[p] for p in pids if p in tags}, teams=teams_now,
-                                           cleared=cleared)
-                         for name, m in models.items()}
+
+                def outlooks(name, news=None):
+                    return day_outlook(hist, view, models[name], table, pids, season, day, period,
+                                       {p: tags[p] for p in pids if p in tags}, teams=teams_now, cleared=cleared,
+                                       news=news)
+
+                looks = {name: outlooks(name) for name in models}
                 act = {pid: actual_fp.get((pid, day), 0.0) for pid in pids}
                 any_look = next(iter(looks.values()))
                 with_game = [pid for pid in pids if any_look[pid].game is not None]
@@ -179,6 +195,12 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Pol
                              sum(act[p] for p in hind.starters), frozenset(p for p in hind.starters if act[p] > 0),
                              actual_set)
                 for pol in policies:
+                    if pol.news:
+                        lu = _with_news(pol, any_look, elig, slots,
+                                        lambda at, m=pol.model: outlooks(m, news_tags.asof(day, at)))
+                        td.policy_fp[pol.name] = sum(act[p] for p in lu.starters)
+                        td.policy_set[pol.name] = frozenset(lu.starters)
+                        continue
                     look = looks[pol.model]
                     cands = cands_from(look, elig)
                     if pol.p_source != "model":
@@ -194,6 +216,18 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Pol
         if log:
             log(f"  week {wk}: {len(out) - n0} team-days")
     return out
+
+
+def _with_news(pol: Policy, look: dict, elig: dict, slots, outlooks_at) -> Lineup:
+    """The lineup set NEWS_LEAD before the day's first tip and, with `recheck`, set again NEWS_LEAD before each later
+    tip: a player whose game has begun by then keeps the place he has. `outlooks_at(when)` = outlooks on that news."""
+    tip = {pid: datetime.fromisoformat(o.game.tip) for pid, o in look.items() if o.game is not None}
+    lu = Lineup()
+    for first in sorted(set(tip.values()))[:None if pol.recheck else 1]:
+        at = first - NEWS_LEAD
+        lu = optimize(cands_from(outlooks_at(at), elig, current=lu.starters,
+                                 locked={pid for pid, t in tip.items() if t <= at}), slots, pol.floor_w)
+    return lu
 
 
 # ---------------- metrics ----------------

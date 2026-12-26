@@ -185,6 +185,8 @@ I built this with Claude Code as an AI pair programmer. I set the requirements a
 - [ ] Engine rebuild, phase F: trades on the outlook (both sides valued the same way, fairness on projection and actual
       form, an acceptance check on what the other manager sees), replayed on past weeks: built and validated, final
       holdout check pending
+- [ ] Engine rebuild, challengers: injury tags rebuilt from timestamped news headlines, and projected minutes from who is
+      out (on validation the tags improve lineups and moves, the minutes only the projection; holdout pending)
 - [ ] Engine rebuild: cutover from the agents
 
 ## License

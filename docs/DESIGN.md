@@ -515,6 +515,43 @@ suggestions on past weeks. It never sends an offer.
   to learn from (six in those weeks; the four the stored lineups could judge all broke the fairness rule). The locked
   holdout for trades hasn't been opened yet.
 
+## Engine rebuild: injury tags from news
+
+ESPN serves only the current injury tag, so the recorder's snapshots start in December and miss the days the machine
+slept. Its player news is timestamped and its status headlines follow a fixed wording ("X (ankle) has been ruled out for
+Friday's game"), so `engine/news_tags.py` rebuilds the tag as it stood at any moment since opening night.
+
+- **How good the tags are** (rostered players, 45 minutes before the day's first tip, seven validation weeks): out 1 of 175
+  played, doubtful 0 of 6, questionable 59 of 111, probable 21 of 22, available 104 of 105. The Brier score of P(plays)
+  halves, from 0.075 with the absence-streak table to 0.036.
+- **Timelines**: "will miss four to six weeks" counts as out to the far end (6 of 330 such games were played). After a game he
+  is ruled out of with nothing else said, the streak table is read one game further on.
+- **Use**: P(plays) for the day, and which teammates sit tonight or are back. `Policy(news=True)` in the lineup replay,
+  `MovePolicy(news=True)` in the move replay. Opt-in: the live plans don't read it until the holdout has judged it.
+- **Lineups**: +0.83 FP per team-day over the engine without news (interval +0.34 to +1.37), half of what knowing exactly
+  who plays would give. Deciding again before every later tip added nothing measurable.
+- **Add/drop**: +66 FP per team-week over the same engine without news (+30 to +100; +35 [+7, +64] without its best week).
+  Most of it is the out status and the IR moves it allows (+56 with that alone), which the live engine already gets from
+  ESPN: the earlier replays were blind to injuries and undersold it. Against the managers' own moves the engine goes from
+  +15 (-27 to +62) to +81 (+31 to +137), and on teams that make moves from -28 to +26 (-5 to +63).
+- Two replay flaws were fixed on the way: a player the engine put on IR was brought back by the manager's own slot the next
+  day, and mirrored IR moves could exceed the IR slots.
+
+## Engine rebuild: minutes model
+
+`engine/minutes.py` (model `engine_min`) keeps the engine's FP per minute and replaces its minutes, star-teammate bump and
+return ramp with one linear model: his own minutes (season, last 10, last 3, last game), starts, games missed, and the
+minutes freed by absent rotation players, counted about twice for his own or the next position, less what his last three
+games already had of it. One set of weights for tonight, when the absences are known, and one for days ahead, when only the
+running ones are. Weights are least squares on past seasons (`scripts/fit_minutes.py`) and hardly move between them.
+
+- On seasons it wasn't fitted on, next day, against the engine: MAE -0.127 [-0.156, -0.103] on last season and -0.115
+  [-0.166, -0.074] on this one, weekly error -0.9 points, ranking +0.6 to +0.9 points. With only the absences known 45
+  minutes before tip the gain holds (-0.094 [-0.137, -0.057], measured on the prototype).
+- Week ahead: per-game error is the same, weekly error (-0.3) and ranking (+0.2 to +0.5) are better.
+- It has not improved decisions: lineups -0.2 FP per team-day and moves -8 FP per team-week against the same policy on the
+  engine's projection, both within noise.
+
 ## Design choices
 
 - **Proposals are the only output that asks for action.** Each one has a stable id: a short SHA-256 of
