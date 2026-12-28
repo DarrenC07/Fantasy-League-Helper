@@ -29,7 +29,7 @@ ACTIVE_ADDS = 4         # "active" scope: teams with this many actual adds in th
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--policies", default="moves,moves_news,moves_min_news,moves_bar0,moves_bar10,moves_bar30,moves_symdrop,moves_w15,moves_w40")
+    ap.add_argument("--policies", default="moves,moves_news,moves_official,moves_curve,moves_official_curve,moves_min_news,moves_bar0,moves_bar10,moves_bar30,moves_symdrop,moves_w15,moves_w40")
     ap.add_argument("--base", default="moves")
     ap.add_argument("--holdout", action="store_true")
     ap.add_argument("--phase", default="")
@@ -76,7 +76,7 @@ def main() -> int:
                 return 1
             stale = bt.stale_weeks(hist, season, now.date().isoformat())
             if stale:
-                print(f"Not opened: week(s) {', '.join(stale)} are over but not final in the store "
+                print(f"Not opened: week(s) {', '.join(stale)} not final in the store yet "
                       "(python scripts/record.py --now post_final).")
                 return 1
             bt.open_holdout(con, f"{a.phase}-moves", now, force=a.force)
@@ -92,7 +92,7 @@ def main() -> int:
             picks = {d: mv for d, mv in mr.old_scout_picks(REPORTS, period_day).items() if d <= limit}
             if picks:
                 scripted["old_scout"] = {ours: picks}
-        table = StreakTable.fit(hist, tuple(s for s in hist.seasons if s < season))
+        table = StreakTable.fit(hist, tuple(s for s in hist.seasons if s < season), curve=True)
         print(f"{part}: {len(weeks)} weeks ({weeks[0] if weeks else '-'} .. {weeks[-1] if weeks else '-'}), outcomes "
               f"through {limit}; policies {', '.join(p.name for p in pols)}"
               + (f"; old scout picks on {len(scripted['old_scout'][ours])} days" if scripted else ""))

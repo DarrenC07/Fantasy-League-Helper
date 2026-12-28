@@ -104,14 +104,22 @@ class NewsTags:
 
     @classmethod
     def load(cls, con) -> "NewsTags":
-        """From the store's ESPN items: the other sources carry a date without a time, no use before a tip-off."""
-        return cls((r[0], datetime.fromisoformat(r[1]), r[2]) for r in con.execute(
+        return cls(cls.items(con))
+
+    @staticmethod
+    def items(con) -> list[tuple[int, datetime, str]]:
+        """The store's ESPN items: the other sources carry a date without a time, no use before a tip-off."""
+        return [(r[0], datetime.fromisoformat(r[1]), r[2]) for r in con.execute(
             "SELECT player_id, published, headline FROM news WHERE source = 'ESPN' AND player_id IS NOT NULL "
-            "AND published IS NOT NULL AND COALESCE(date_only, 0) = 0 AND headline IS NOT NULL"))
+            "AND published IS NOT NULL AND COALESCE(date_only, 0) = 0 AND headline IS NOT NULL")]
 
     def asof(self, day: str, when: datetime) -> dict[int, str]:
         """Each player's latest tag for his game on `day` among the items published by `when`."""
         return {pid: tag for at, pid, tag in self._by_day.get(day, ()) if at <= when}
+
+    def tonight(self, day: str, when: datetime) -> dict[int, str]:
+        """The tags for a lineup on `day` itself: that game's own reports, without the stated absences."""
+        return self.asof(day, when)
 
     def returns(self, when: datetime) -> dict[int, str]:
         """{player: the far end of his stated absence} for the absences still running at `when`. A later report that
@@ -126,11 +134,15 @@ class NewsTags:
                     del out[pid]
         return {pid: until for pid, (_, until) in out.items() if until > when.date().isoformat()}
 
+    def _days(self) -> set[str]:
+        """Every day some tag is about."""
+        return set(self._by_day)
+
     def day_tags(self, day: str, when: datetime) -> dict[int, str]:
         """Every player's tag for his game on `day` as known at `when`: that game's own headline, else a stated
         absence that covers it, else what is known about a game between now and then (see the module doc)."""
         today, out = when.date().isoformat(), {}
-        for d in sorted(d for d in self._by_day if today <= d < day):
+        for d in sorted(d for d in self._days() if today <= d < day):
             for pid, tag in self.asof(d, when).items():
                 if tag in SITS:
                     out[pid] = "MISSING"

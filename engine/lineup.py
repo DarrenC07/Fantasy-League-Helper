@@ -20,9 +20,10 @@ from statistics import fmean
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from engine.availability import Avail, StreakTable, absence_streak, p_plays
+from engine.availability import Avail, StreakTable, _tier, absence_streak, p_plays
 from engine.backtest import Model, Pred
 from engine.history import History, Target, TeamGame, View, week_of
+from engine.injuries import DayTags, play_rate
 from engine.news_tags import NEWS_RATE, SITS
 
 KEEP_BONUS = 1e-3          # tie-break: keep a player in his current slot (no pointless shuffles)
@@ -154,9 +155,12 @@ def day_outlook(hist: History, view: View, model: Model, table: StreakTable, pla
     read on `tag_date` (default `day`); `returns` = expected return dates; `teams` = known NBA team per player
     (live roster), else the last team he appeared for; `cleared` = players just cleared from an injury tag; `news` =
     every NBA player's news tag for his game on `day` (engine/news_tags.day_tags): it sets P(plays) ahead of the injury tag,
-    and says which teammates sit tonight or are back."""
+    and says which teammates sit tonight or are back. Tags that also read the official report (engine/injuries.DayTags) come
+    with the measured rates, and with the teams whose list is in: who isn't on it has nothing reported."""
     tags, returns, teams, cleared = tags or {}, returns or {}, teams or {}, cleared or set()
-    news = news or {}
+    news = news if news is not None else {}
+    filed = news.filed if isinstance(news, DayTags) else set()                  # teams whose official list is in ...
+    filed_before = news.filed_before if isinstance(news, DayTags) else set()    # ... or was, for a game before this one
     sits_for: dict[int | None, set[int]] = {}
     for q, tag in news.items():
         if tag in SITS:
@@ -164,6 +168,7 @@ def day_outlook(hist: History, view: View, model: Model, table: StreakTable, pla
     tag_date = tag_date or day
     out: dict[int, Outlook] = {}
     tm_out: dict[int, tuple[int, ...]] = {}
+    upcoming: dict[int, tuple[str, ...]] = {}       # team -> its game days from the cut-off through `day`
     for pid in player_ids:
         team = teams.get(pid) or team_on(view, hist, pid, season, day)
         tg = game_on(hist, season, team, day)
@@ -172,19 +177,29 @@ def day_outlook(hist: History, view: View, model: Model, table: StreakTable, pla
             continue
         if team not in tm_out:
             tm_out[team] = tuple(sorted(
-                {q for q in known_team_out(view, hist, season, team) if q not in news
+                {q for q in known_team_out(view, hist, season, team) if q not in news and team not in filed
                  and tags.get(q) in (None, "OUT", "SUSPENSION", "INJURY_RESERVE", "DOUBTFUL")}
                 | sits_for.get(team, set()))) if team_out else ()
         streak, fpg = absence_streak(view, pid, season, team)
-        if pid in news:
-            tag = news[pid]
-            p = NEWS_RATE[tag] if tag in NEWS_RATE else table.rate(streak + 1 if tag == "MISSING" else 0, fpg)
-            av = Avail(p, f"news:{tag}", True)
+        if team not in upcoming:
+            upcoming[team] = tuple(x.date for x in hist.team_sched.get((season, team), ()) if view.through < x.date <= day)
+        tier = _tier(fpg)
+        if (tag := news.get(pid) or ("UNLISTED" if team in filed else None)) in NEWS_RATE or tag == "UNLISTED":
+            measured = isinstance(news, DayTags)
+            av = Avail(play_rate(tag, tier, streak) if measured else NEWS_RATE[tag],
+                       f"{'report' if measured else 'news'}:{tag}", True)
+        elif tag == "MISSING" and table.ahead:                      # out tonight: the absence goes on from there
+            av = p_plays(table, streak, fpg, "OUT", day, tag_date, returns.get(pid), upcoming=upcoming[team])
+        elif tag == "MISSING":
+            av = Avail(table.rate(streak + 1, fpg), "news:MISSING", True)
+        elif tag == "BACK" or (streak and tier and team in filed_before):      # he plays, or was left off, before this one
+            av = Avail(table.rate(0, fpg), "news:BACK", True)
         else:
-            av = p_plays(table, streak, fpg, tags.get(pid), day, tag_date, returns.get(pid), pid in cleared)
+            av = p_plays(table, streak, fpg, tags.get(pid), day, tag_date, returns.get(pid), pid in cleared,
+                         upcoming[team])
         t = Target(pid, tg.game_id, season, day, period, week_of(day), team, tg.opp, tg.home,
                    tags.get(pid), tuple(q for q in tm_out[team] if q != pid),
-                   "news" if news and day == tag_date else "ongoing_at_cutoff")
+                   "news" if (news or filed) and day == tag_date else "ongoing_at_cutoff")
         pred = (model.predict(view, t) if view.games(pid, season) else None) or fallback_pred(view, pid, season)
         out[pid] = Outlook(pid, tg, av, pred, own_floor(view, pid, season, pred.fp) if pred else None)
     return out

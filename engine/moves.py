@@ -423,7 +423,9 @@ def per_game_value(o: Outlook | None, table: StreakTable, a: Asset) -> float:
     fpg = a.fpg or o.pred.fp
     p = table.rate(0, fpg)
     fringe = fpg < TIERS[0] or a.status != "ROSTER"     # a free agent on a streak: unknown injury, keep the risk
-    if fringe and o.avail is not None and not o.avail.source.startswith(("tag:", "back from", "news:")) and o.avail.p < p:
+    injury = o.avail is not None and o.avail.source != "report:UNLISTED" \
+        and o.avail.source.startswith(("tag:", "back from", "news:", "report:"))        # about his next game(s) only
+    if fringe and o.avail is not None and not injury and o.avail.p < p:
         p = o.avail.p
     return p * o.pred.fp
 
@@ -434,30 +436,44 @@ def ros_game_dates(sched_dates: list[str], after: str, until: str | None, back: 
     return tuple(d for d in sched_dates if d > start and (until is None or d <= until))
 
 
-def ros_game_count(sched_dates: list[str], after: str, until: str | None, back: str | None) -> int:
-    return len(ros_game_dates(sched_dates, after, until, back))
-
-
-def _back_date(a: Asset, tag_date: str | None) -> str | None:
-    """When an OUT player's games start to count: ESPN's return date, else the default absence from the tag's day."""
+def _back_date(a: Asset, tag_date: str | None, table: StreakTable | None = None, sched: tuple[str, ...] = (),
+               streak: int = 0) -> str | None:
+    """When an OUT player's games start to count. With an absence curve: the return date (the earliest one; tomorrow
+    when there is none) moved on by the games of `sched` (his team's, from the stats cut-off to the horizon) an absence like
+    his still costs after it (StreakTable.games_lost). Without: the return date, else the default absence."""
     if not a.out:
         return None
+    if table is not None and table.ahead and tag_date:
+        first = max(a.expected_return or "", (date.fromisoformat(tag_date) + timedelta(days=1)).isoformat())
+        after = [d for d in sched if d >= first]
+        if not after:
+            return first
+        lost = round(table.games_lost(max(1, streak + len(sched) - len(after)), a.fpg or 0.0, len(after)))
+        return after[lost] if lost < len(after) else (date.fromisoformat(after[-1]) + timedelta(days=1)).isoformat()
     if a.expected_return or not tag_date:
         return a.expected_return
     from engine.availability import DEFAULT_OUT_DAYS
     return (date.fromisoformat(tag_date) + timedelta(days=DEFAULT_OUT_DAYS)).isoformat()
 
 
+def ros_dates(hist, view, season: int, team: int | None, a: Asset, last: str, until: str | None, tag_date: str | None,
+              table: StreakTable | None) -> tuple[str, ...]:
+    """His game days after `last` (the matchup's last day) through `until`, from the day he is expected back."""
+    from engine.availability import absence_streak
+    if not team or a.out_for_season:
+        return ()
+    sched = tuple(tg.date for tg in hist.team_sched.get((season, team), ()))
+    ahead = tuple(d for d in sched if d > view.through and (until is None or d <= until)) if a.out else ()
+    streak = absence_streak(view, a.player_id, season, team)[0] if a.out else 0
+    return ros_game_dates(sched, last, until, _back_date(a, tag_date, table, ahead, streak))
+
+
 def game_dates(hist, view, season: int, day: str, last: str, players: list[Asset], teams: dict, until: str | None,
-               tag_date: str | None = None) -> dict[int, tuple[str, ...]]:
+               tag_date: str | None = None, table: StreakTable | None = None) -> dict[int, tuple[str, ...]]:
     """Each player's game days after `last` (the matchup's last day), as `fill_board` counts them for ROS."""
     from engine.lineup import team_on
-    out = {}
-    for a in players:
-        team = teams.get(a.player_id) or team_on(view, hist, a.player_id, season, day)
-        sched = [tg.date for tg in hist.team_sched.get((season, team), ())] if team and not a.out_for_season else []
-        out[a.player_id] = ros_game_dates(sched, last, until, _back_date(a, tag_date))
-    return out
+    return {a.player_id: ros_dates(hist, view, season, teams.get(a.player_id) or team_on(view, hist, a.player_id, season, day),
+                                   a, last, until, tag_date, table) for a in players}
 
 
 def fill_board(hist, view, model, table: StreakTable, season: int, day: str, days: list[str], slots,
@@ -486,7 +502,7 @@ def fill_board(hist, view, model, table: StreakTable, season: int, day: str, day
             or next((d for d in sched if d > last), None)       # no game left this matchup: his next team game
         if first:
             ros_days.setdefault(first, []).append(pid)
-        ros_games[pid] = 0 if a.out_for_season else ros_game_count(sched, last, ros_until, _back_date(a, tag_date))
+        ros_games[pid] = len(ros_dates(hist, view, season, team, a, last, ros_until, tag_date or day, table))
     # per-game value from his first game's projection (teammates' known absences included: they tend to last
     # weeks; leaving them out cost -60 FP/team-week in the replay)
     by_id = {a.player_id: a for a in everyone}
@@ -752,7 +768,7 @@ def live_board(con, league, players: list, win, hist=None, model=None, table: St
         o = next((board.outlooks[d][a.player_id] for d in days if board.outlooks[d][a.player_id].game), None)
         if o and o.avail and not o.avail.verified and o.avail.p < 0.97:
             unver.append(a.name)
-    dates = game_dates(hist, view, season, day, days[-1] if days else day, roster + pool, teams, until, tag_date)
+    dates = game_dates(hist, view, season, day, days[-1] if days else day, roster + pool, teams, until, tag_date, table)
     return LiveBoard(board, hist, season, day, days, view.through, clears_at, unver, dates, refill)
 
 

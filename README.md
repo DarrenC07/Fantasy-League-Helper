@@ -137,6 +137,9 @@ python scripts/player_check.py "Player Name"             # game-log consistency,
 python scripts/decide.py <id> approve|reject [note]      # record a decision on a proposal
 python scripts/track.py --dry-run                        # which open proposals match my ESPN moves
 python scripts/backfill.py                               # fill cache/engine.db with everything ESPN still serves
+python scripts/backfill.py --official                    # this season's official NBA injury reports (local, private use)
+python scripts/fit_availability.py                       # how often each injury status plays, how long absences run
+python scripts/score_injuries.py                         # chance-to-play forecasts, old inputs vs new
 python scripts/record.py --plan                          # the recorder's snapshots (the game-night check takes them)
 python scripts/backtest.py                               # walk-forward backtest of the engine's models + scoreboard page
 python scripts/replay.py --live                          # past days re-decided by the engine vs actual lineups + hindsight
@@ -187,7 +190,8 @@ I built this with Claude Code as an AI pair programmer. I set the requirements a
       averages, a gain from trading is not shown
 - [x] Engine rebuild, challengers: injury tags rebuilt from timestamped news headlines (adopted: better lineups and moves
       on the locked holdout), and projected minutes from who is out (not adopted: too much bias)
-- [ ] Engine rebuild, injury data: the NBA's official injury report, P(plays) refit from recorded tags, realistic returns
+- [x] Engine rebuild, injury data: the NBA's official injury report as a source, P(plays) refit by status and player tier,
+      absences measured past ESPN's return date; adoption to be decided on two reserved weeks
 - [ ] Engine rebuild: cutover from the agents
 
 ## License

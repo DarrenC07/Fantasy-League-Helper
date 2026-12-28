@@ -63,7 +63,7 @@ def main() -> int:
                 return 1
             stale = bt.stale_weeks(hist, season, now.date().isoformat())
             if stale:
-                print(f"Not opened: week(s) {', '.join(stale)} are over but not final in the store "
+                print(f"Not opened: week(s) {', '.join(stale)} not final in the store yet "
                       "(python scripts/record.py --now post_final).")
                 return 1
             bt.open_holdout(con, f"{a.phase}-lineup", now, force=a.force)
@@ -72,6 +72,9 @@ def main() -> int:
             done = set(bt.complete_weeks(hist, season))
             last_final = max(g.date for gs in hist.by_player.values() for g in gs if g.season == season)
             part, weeks = "fresh", sorted({week_of(last_final)} - done)
+            if set(weeks) & set(bt.RESERVED_WEEKS):
+                print(f"Not opened: {weeks[0]} is kept for the next holdout.")
+                return 1
         else:
             part, weeks = "validation", [w for s, w in split["validation"] if s == season]
         pols = [rp.POLICIES[n] for n in a.policies.split(",") if n]

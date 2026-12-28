@@ -158,6 +158,17 @@ CREATE TABLE IF NOT EXISTS game_odds (
     PRIMARY KEY (game_id, fetched_at, provider)
 );
 
+-- The NBA's official injury report (engine/official.py): one row per report read (n_rows NULL = never published), and
+-- each player's status in it. player_name '' = the team itself, while its list is NOT_SUBMITTED.
+CREATE TABLE IF NOT EXISTS official_reports (
+    report_at TEXT PRIMARY KEY, fetched_at TEXT, n_rows INTEGER
+);
+CREATE TABLE IF NOT EXISTS official_status (
+    report_at TEXT, game_date TEXT, team_id INTEGER, player_name TEXT,
+    player_id INTEGER, status TEXT, reason TEXT,
+    PRIMARY KEY (report_at, game_date, team_id, player_name)
+);
+
 -- Log of backfill / recorder jobs.
 CREATE TABLE IF NOT EXISTS runs (
     run_id INTEGER PRIMARY KEY AUTOINCREMENT, job TEXT, started TEXT, finished TEXT, ok INTEGER, detail TEXT

@@ -547,6 +547,45 @@ Friday's game"), so `engine/news_tags.py` rebuilds the tag as it stood at any mo
 - Two replay flaws were fixed on the way: a player the engine put on IR was brought back by the manager's own slot the next
   day, and mirrored IR moves could exceed the IR slots.
 
+## Engine rebuild: the official injury report and how long absences run
+
+Built and measured on days before Dec 28; whether it goes into the cutover is decided on two later weeks, by rules written
+before reading them. Until then the live plans are unchanged.
+
+- **Source** (`engine/official.py`): the NBA publishes every team's injury list as a PDF, every 15 minutes, with a status per
+  game (out, doubtful, questionable, probable, available) and the reason. The recorder fetches the reports that matter for the
+  day's decisions, one at a time with a pause; `scripts/backfill.py --official` fills past days (298 of this season's 298 were
+  there). Players are matched by normalized name and team; the 11 it couldn't match aren't in ESPN's player pool. A report
+  counts from one minute after its stamp. The files stay in the local cache, for private use. ESPN's own tag still decides IR eligibility.
+- **Merging with the news** (`engine/injuries.py`): a final ruling beats an open tag whichever came first (70 of 71 such
+  rulings were right); of two rulings the later one counts, of two open tags the report's.
+- **Measured rates** (`engine/injury_fit.py`, `scripts/fit_availability.py`), 45 minutes before the day's first tip, 90%
+  intervals with players resampled. Values under 60 games keep the older rate, and a split by tier has to improve later weeks.
+
+  | Status | 15+ FP/G | under 15 FP/G | before |
+  | --- | --- | --- | --- |
+  | Out | 0.1% (944) | 0.4% (734) | 0, kept |
+  | Doubtful | 1 of 20 | 0 of 15 | 5%, kept: too few |
+  | Questionable | 63% [58, 68] (266) | 37% [29, 45] (106) | 55% |
+  | Probable | 91% for both (88) | | 95% |
+  | Available | 97% [95, 98] (315) | 63% [53, 73] (87) | 98% |
+  | Not on his team's list, played the last game | 99% (5,261) | 80% (2,785) | streak table |
+  | Not listed, missed the last game | 62% [53, 75] (92) | 50% after 1-2 games (794), 33% after 3+ (467) | streak table |
+
+- **Absences**: ESPN's return date is the earliest one, often just the next game. Players averaging 15+ FP played 40% of
+  their games on or after it, where the old rule said 92%. `StreakTable.fit(curve=True)` measures, on three past seasons' box
+  scores, P(plays the j-th team game from now | games missed so far, tier). OUT stays 0 before the date; from it on, the
+  curve continues from the games missed by then, for the lineup days ahead and for rest-of-season games alike.
+- **What it is worth so far**: tonight's P(plays), report and news against news alone, on the last two development weeks: Brier
+  -0.025 [-0.030, -0.021] (the rates were partly fitted on those days). Days ahead for players listed out: -0.134 [-0.175,
+  -0.093]. Known flaw: under 15 FP/G the curve is too optimistic in the first games of an absence.
+- **Decisions, on validation**: lineups +0.30 FP per team-day over news alone (-0.01 to +0.68), +0.41 (+0.09 to +0.80) when both
+  decide again before every tip. Add/drop with the report is lower, -12 FP per team-week, and within noise (-29 to +5); the curve
+  alone changes little (-0.2, -7 to +7). The report moves the value of few free agents, so most of that gap is which of
+  several near-equal players gets picked first.
+- **Scored the same way later**: `scripts/score_injuries.py` compares old and new inputs through the code the engine runs, and
+  refuses the reserved weeks (`engine/backtest.RESERVED_WEEKS`) until both are final.
+
 ## Engine rebuild: minutes model
 
 `engine/minutes.py` (model `engine_min`) keeps the engine's FP per minute and replaces its minutes, star-teammate bump and
@@ -585,8 +624,6 @@ running ones are. Weights are least squares on past seasons (`scripts/fit_minute
 
 ## What's next
 
-- **Engine rebuild, next steps**: injury data, then the cutover from the agents. Five recorded days show two inputs are off:
-  day-to-day players played 43% of the time (55% of those averaging 15+ FP, 19% of the rest) against a prior of 60%, and
-  ESPN's expected return is the earliest date, not the likely one: 34% of players were back for the first game on or after
-  it, where P(plays) assumes 92%. Plan: read the NBA's official injury report, refit by status and player tier, and measure
-  how long absences run past the stated date.
+- **Engine rebuild, next steps**: judge the official report and the absence curve on the two reserved weeks by the rules
+  written beforehand, then the cutover from the agents: the live plans read the news tags (and what is adopted here) before
+  each re-check.

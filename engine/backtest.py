@@ -32,6 +32,9 @@ from engine.history import Actual, History, Target, View, day_before, week_of
 
 HORIZONS = ("next_day", "week")
 HOLDOUT_WEEKS = 2
+# Weeks (Mondays) kept shut for the next holdout: in no validation split, and no holdout opens until all are final.
+# While none of them is over, the holdout is the last HOLDOUT_WEEKS complete weeks. Clear it once they are opened.
+RESERVED_WEEKS = ("2026-12-28", "2027-01-04")
 MIN_PRIOR = 5                 # a game is scored once the player has this many played games this season before it
 POOL_SIZE = 200               # "relevant pool" for ranking: top players by season FP/G known at the week's start
 RANGE = (0.10, 0.90)          # the range models report: an 80% interval
@@ -142,20 +145,25 @@ def complete_weeks(hist: History, season: int) -> list[str]:
 
 def stale_weeks(hist: History, season: int, today: str) -> list[str]:
     """Weeks already over by the calendar whose games are not all final in the store (a missed post-final snapshot).
-    While there are any, "the last 2 complete weeks" are not the newest two: don't open a holdout."""
+    While there are any, "the last 2 complete weeks" are not the newest two: don't open a holdout. Once the first of
+    RESERVED_WEEKS is over, the ones still being played count too: they open together."""
     done, this_week = set(complete_weeks(hist, season)), week_of(today)
-    return sorted({week_of(tg.date) for (s, _), sched in hist.team_sched.items() if s == season for tg in sched
-                   if week_of(tg.date) < this_week} - done)
+    weeks = {week_of(tg.date) for (s, _), sched in hist.team_sched.items() if s == season for tg in sched}
+    kept = weeks & set(RESERVED_WEEKS)
+    return sorted(({w for w in weeks if w < this_week} | (kept if min(kept, default=this_week) < this_week else set()))
+                  - done)
 
 
 def split_weeks(hist: History, current: int, seasons: tuple[int, ...]) -> dict[str, list[tuple[int, str]]]:
-    """validation: every complete week of `seasons` except the current season's last HOLDOUT_WEEKS; holdout: those."""
+    """validation: every complete week of `seasons` except the current season's last HOLDOUT_WEEKS; holdout: those.
+    With RESERVED_WEEKS of the current season over, they are the holdout, and validation ends before them."""
     cur = complete_weeks(hist, current)
-    hold = [(current, w) for w in cur[-HOLDOUT_WEEKS:]]
+    kept = [w for w in cur if w in RESERVED_WEEKS]
+    hold = [(current, w) for w in kept or cur[-HOLDOUT_WEEKS:]]
     val = []
     for s in seasons:
         ws = complete_weeks(hist, s)
-        val += [(s, w) for w in ws if (s, w) not in hold]
+        val += [(s, w) for w in ws if (s, w) not in hold and not (kept and s == current and w > kept[0])]
     return {"validation": sorted(val), "holdout": hold}
 
 

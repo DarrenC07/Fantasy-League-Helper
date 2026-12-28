@@ -3,4 +3,5 @@ python-dotenv
 tabulate
 pytest
 scipy
+pypdf
 tzdata

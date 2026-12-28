@@ -116,7 +116,8 @@ class Season:
                                   self.shape["active_cap"], self.shape["ir_slots"], tags, rets, now_on, day, cleared,
                                   {d: self.day_period[d] for d in days}, self.final_day)
                        for m in (self.model, self.averages))
-        dates = game_dates(self.hist, view, self.season, day, days[-1], rostered + pool, now_on, self.final_day, day)
+        dates = game_dates(self.hist, view, self.season, day, days[-1], rostered + pool, now_on, self.final_day, day,
+                           self.table)
         seen = {a.player_id: td.seen_value(a.fpg, a.gp, self.name_value.get(a.player_id)) for a in rostered + pool}
         return td.Market(board, form, teams, dates, seen)
 

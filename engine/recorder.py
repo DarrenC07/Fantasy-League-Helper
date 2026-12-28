@@ -8,6 +8,8 @@ repeat is a no-op):
 - pre_lock (period P): PRE_LOCK_BEFORE before P's first tip, until that tip: the tags and props as they stood
   when lineups had to be set.
 
+Every tick also stores the NBA's official injury reports that came online for the coming re-checks (engine/official.py).
+
 `tick()` is cheap: the plan (due times for the next few periods) is cached in the store's meta table and rebuilt
 from the league every PLAN_TTL, so the 5-minute caller (scripts/game_night.py) loads the league only to rebuild
 the plan or to record. Read-only toward ESPN. Every agent starts from decision_window(): the recorder uses it to
@@ -21,7 +23,7 @@ from core.league_settings import current
 from core.timing import decision_window, slate
 from engine import backfill as bf
 from engine import espn_parse as ep
-from engine import store
+from engine import official, store
 
 POST_FINAL, PRE_LOCK = "post_final", "pre_lock"
 PRE_LOCK_BEFORE = timedelta(minutes=75)    # before the day's first tip (re-checks run at 45 min: record first)
@@ -30,6 +32,7 @@ PLAN_TTL = timedelta(hours=3)
 CARD_PERIODS = 4                           # per-game lines refreshed for the last few periods (stat corrections)
 NEWS_MAX = 150                             # ESPN news requests per snapshot (players with new news only)
 PROPS_MAX = 120                            # prop requests per pre-lock snapshot
+OFFICIAL_BACK = timedelta(days=3)          # official injury reports missed while the PC slept are fetched this far back
 NEWS_MIN_OWNED = 2.0                       # % rostered: ESPN news for these and every rostered player
 
 
@@ -236,4 +239,16 @@ def tick(con, now: datetime, get_league, log=print, force: str | None = None) ->
             log(f"recorder: {d.kind} snapshot for period {d.period}: "
                 + ", ".join(f"{k} {v}" for k, v in res.items() if k not in ("kind", "period")))
             out.append(res)
+    sync_official(con, now, log)
     return out
+
+
+def sync_official(con, now: datetime, log=print) -> None:
+    """The NBA's official injury reports the re-checks need (engine/official.py), as each comes online. The snapshots
+    can't be taken later and these can: a failure here only waits for the next tick."""
+    try:
+        todo = official.due(con, now, (now - OFFICIAL_BACK).date().isoformat())
+        if todo:
+            official.sync(con, todo, now, log=log)
+    except Exception as e:  # noqa: BLE001
+        log(f"official injury report failed: {type(e).__name__}: {e}")

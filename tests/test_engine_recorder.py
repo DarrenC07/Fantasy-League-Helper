@@ -133,3 +133,28 @@ def test_tick_builds_plan_once_and_records_due(fake, monkeypatch):
     out = recorder.tick(con, D.replace(hour=18), get, log=lambda *_: None)
     assert [o["kind"] for o in out] == [PRE_LOCK] and len(loads) == 2
     assert recorder.tick(con, D.replace(hour=18, minute=5), get, log=lambda *_: None) == []
+
+
+def test_tick_reads_the_official_reports_of_the_last_days(monkeypatch):
+    con = store.connect(":memory:")
+    monkeypatch.setattr(recorder, "plan_for", lambda lg: [])
+    for gid, tip in ((1, D - timedelta(days=9)), (2, D - timedelta(days=1)), (3, D)):
+        tip = tip.replace(hour=19)
+        con.execute("INSERT INTO nba_games(game_id, season, date, tip, season_type) VALUES (?,2027,?,?,2)",
+                    (gid, tip.date().isoformat(), tip.isoformat()))
+    asked = []
+    monkeypatch.setattr(recorder.official, "sync", lambda con, slots, now, log=print: asked.append(slots))
+    recorder.tick(con, D.replace(hour=18, minute=5), lambda: None, log=lambda *_: None)
+    assert asked == [[(D - timedelta(days=1)).replace(hour=18), D.replace(hour=18)]]
+
+
+def test_tick_takes_its_snapshots_even_when_the_official_report_fails(monkeypatch):
+    con = store.connect(":memory:")
+    monkeypatch.setattr(recorder, "plan_for", lambda lg: recorder.plan_from_slates(slates(), 2027))
+    monkeypatch.setattr(recorder, "record", lambda con, lg, due, now, log: {"kind": due.kind, "period": due.period})
+
+    def broken(*a, **k):
+        raise RuntimeError("no report")
+    monkeypatch.setattr(recorder.official, "sync", broken)
+    out = recorder.tick(con, D.replace(hour=18), lambda: None, log=lambda *_: None)
+    assert [o["kind"] for o in out] == [PRE_LOCK]

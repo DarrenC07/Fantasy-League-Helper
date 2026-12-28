@@ -142,11 +142,11 @@ def test_per_game_value_streaks():
     assert mv.per_game_value(look(4, 30), t, r(4, out_for_season=True)) == 0.0
 
 
-def test_ros_game_count_starts_at_return():
+def test_ros_games_start_at_return():
     sched = ["2026-12-21", "2026-12-23", "2026-12-26", "2026-12-28"]
-    assert mv.ros_game_count(sched, "2026-12-20", None, None) == 4
-    assert mv.ros_game_count(sched, "2026-12-20", None, "2026-12-26") == 2
-    assert mv.ros_game_count(sched, "2026-12-20", "2026-12-23", None) == 2
+    assert len(mv.ros_game_dates(sched, "2026-12-20", None, None)) == 4
+    assert len(mv.ros_game_dates(sched, "2026-12-20", None, "2026-12-26")) == 2
+    assert len(mv.ros_game_dates(sched, "2026-12-20", "2026-12-23", None)) == 2
 
 
 def test_standings_points_and_old_scout_picks(tmp_path):

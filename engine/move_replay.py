@@ -38,6 +38,7 @@ from engine.availability import StreakTable, absence_streak, recently_tagged
 from engine.backtest import MODELS, _draws
 from engine.history import History, day_before
 from engine.lineup import Cand, optimize
+from engine.injuries import InjuryTags
 from engine.news_tags import NewsTags
 from engine.moves import IR_TAGS, ROS_WEIGHTS, Asset, Board, evaluate, fill_board, forced_drop, ros_weight
 from engine.replay import NEWS_LEAD, _eligible, _period_days, _team_on_or_after, starter_slots
@@ -71,9 +72,17 @@ class MovePolicy:
     ros_team_out: bool = True
     model: str = "engine"
     news: bool = False                 # injury status, timelines and tonight's absences from the news headlines
+    official: bool = False             # with news: the NBA's official injury report too (engine/injuries)
+    curve: bool = False                # return dates are the earliest ones: the absence curve goes on from there
+
+    @property
+    def source(self):
+        """Where injury status comes from: "" the recorder only, False the news too, True the official report too."""
+        return self.official if self.news else ""
 
     def params(self) -> dict:
-        return {**({"news": True} if self.news else {}), "ros_w": self.ros_w, "min_score": self.min_score, "drop_w": self.drop_w, "repl_rank": self.repl_rank,
+        extra = {k: True for k in ("news", "official", "curve") if getattr(self, k)}
+        return {**extra, "ros_w": self.ros_w, "min_score": self.min_score, "drop_w": self.drop_w, "repl_rank": self.repl_rank,
                 "ros_mode": self.ros_mode, "min_edge": self.min_edge, "form_cap": self.form_cap,
                 "ros_team_out": self.ros_team_out, "model": self.model}
 
@@ -88,6 +97,9 @@ POLICIES = {
     "moves_w40": MovePolicy("moves_w40", min_score=20.0, ros_w=0.40),
     "moves_r3": MovePolicy("moves_r3", min_score=20.0, repl_rank=3),
     "moves_news": MovePolicy("moves_news", min_score=20.0, news=True),
+    "moves_official": MovePolicy("moves_official", min_score=20.0, news=True, official=True),
+    "moves_curve": MovePolicy("moves_curve", min_score=20.0, news=True, curve=True),
+    "moves_official_curve": MovePolicy("moves_official_curve", min_score=20.0, news=True, official=True, curve=True),
     "moves_min_news": MovePolicy("moves_min_news", min_score=20.0, model="engine_min", news=True),
 }
 
@@ -176,7 +188,10 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
     names = {pid: n for pid, n in con.execute("SELECT player_id, name FROM players")}
     period_day = _period_days(con, season)
     day_period = {d: p for p, d in period_day.items()}
-    table = table or StreakTable.fit(hist, tuple(s for s in hist.seasons if s < season))
+    table = table or StreakTable.fit(hist, tuple(s for s in hist.seasons if s < season), curve=True)
+    if any(p.curve for p in policies) and not table.ahead:
+        raise ValueError("a curve policy needs a table fitted with curve=True")
+    tables = {True: table, False: table.plain()}
     default = MovePolicy("default")          # values the forced drops of the hold and scripted paths
     models = {n: MODELS[n]() for n in sorted({p.model for p in policies} | {default.model})}
     rosters: dict[int, dict[int, dict[int, str]]] = {}
@@ -202,7 +217,7 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
     real = Realized(hist, season, elig, slots)
     outcomes = hist.outcomes(season)
     status_rows = _returns_by_period(con, season)
-    headlines = NewsTags.load(con) if any(p.news for p in policies) else None
+    headlines = {o: (InjuryTags if o else NewsTags).load(con) for o in {p.official for p in policies if p.news}}
     season_players = [pid for pid, gs in hist.by_player.items() if any(g.season == season for g in gs)]
     out: list[TeamWeek] = []
     for wk in sorted(set(weeks)):
@@ -256,23 +271,23 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
             pool_ids = _pool(view, season, season_players, on_roster)
             everyone = {p for st in state.values() for p in st} | set(pool_ids)
             teams_now = {p: tm for p in everyone if (tm := _team_on_or_after(hist, p, season, d))}
-            known = {False: (tags, rets, None)}         # policy.news -> (tags, return dates, news per day)
+            known = {"": (tags, rets, None)}            # policy source -> (tags, return dates, news per day)
             if headlines:
                 first_tip = min((tg.tip for tm in set(teams_now.values()) for tg in hist.team_sched[(season, tm)]
                                  if tg.date == d), default=d)
-                known[True] = _news_status(headlines, datetime.fromisoformat(first_tip) - NEWS_LEAD, days[i:], tags,
-                                           rets)
+                known |= {o: _news_status(src, datetime.fromisoformat(first_tip) - NEWS_LEAD, days[i:], tags, rets)
+                          for o, src in headlines.items()}
             assets_by = {n: {p: _asset(p, names, elig, view, season, tg, rt, ofs, d) for p in everyone}
                          for n, (tg, rt, _) in known.items()}
             filled: dict[tuple, Board] = {}
 
             def board_for(key, pol) -> Board:
                 """The path's own roster on the day's outlooks (shared by every path valued the same way)."""
-                how = (pol.model, pol.form_cap, pol.ros_team_out, pol.news)
-                assets, (k_tags, k_rets, k_news) = assets_by[pol.news], known[pol.news]
+                how = (pol.model, pol.form_cap, pol.ros_team_out, pol.source, pol.curve)
+                assets, (k_tags, k_rets, k_news) = assets_by[pol.source], known[pol.source]
                 if how not in filled:
                     filled[how] = fill_board(
-                        hist, view, models[pol.model], table, season, d, days[i:], slots,
+                        hist, view, models[pol.model], tables[pol.curve], season, d, days[i:], slots,
                         [assets[p] for p in everyone if p not in pool_ids],
                         [_as_pool(assets[p], p in waivers, d) for p in pool_ids], cap, ir_slots, k_tags, k_rets,
                         teams_now, d, cleared, {x: day_period[x] for x in days[i:]}, form_cap=pol.form_cap,
@@ -290,7 +305,7 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
 
             def follow_ir(key, pol) -> None:
                 back = _follow_ir(state[key], rosters[period].get(key[1], {}), own_ir[key], ir_slots)
-                for p in [p for p in own_ir[key] if healthy(p, known[pol.news][0])]:
+                for p in [p for p in own_ir[key] if healthy(p, known[pol.source][0])]:
                     own_ir[key].discard(p)
                     state[key][p] = "BE"
                     back.add(p)

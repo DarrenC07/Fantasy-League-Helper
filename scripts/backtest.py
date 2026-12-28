@@ -69,7 +69,7 @@ def main() -> int:
                     return 1
                 stale = bt.stale_weeks(hist, current_season, now.date().isoformat())
                 if stale:
-                    print(f"Not opened: week(s) {', '.join(stale)} are over but not final in the store "
+                    print(f"Not opened: week(s) {', '.join(stale)} not final in the store yet "
                           "(python scripts/record.py --now post_final).")
                     return 1
                 bt.open_holdout(con, a.phase, now, force=a.force)

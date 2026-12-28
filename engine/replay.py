@@ -12,7 +12,8 @@ with a game than starting slots), the share of the hindsight-best starters the l
 
 News policies (engine/news_tags: the injury tag as the headlines had it at that moment, back to opening night):
 `engine_news` decides once, NEWS_LEAD before the day's first tip; `engine_news_recheck` decides again NEWS_LEAD before
-every later tip, with the players whose games have begun locked in place, as the live re-checks do.
+every later tip, with the players whose games have begun locked in place, as the live re-checks do. `engine_official` and
+`engine_official_recheck` read the NBA's official injury report as well (engine/injuries).
 
 Policies share a projection model (and its walk-forward fits); they differ in P(plays) use and the floor weight.
 Projection models are fitted week by week on outcomes before the week, as in the backtest (engine/backtest.py).
@@ -29,6 +30,7 @@ from engine.availability import StreakTable, recently_tagged
 from engine.backtest import MODELS, _draws
 from engine.history import History, day_before
 from engine.lineup import Cand, Lineup, cands_from, day_outlook, optimize
+from engine.injuries import InjuryTags
 from engine.news_tags import NewsTags
 
 IR_SLOT, BENCH_SLOT = "IR", "BE"
@@ -54,10 +56,12 @@ class Policy:
     floor_w: float = 0.0
     news: bool = False             # read the news tags published by NEWS_LEAD before the day's first tip
     recheck: bool = False          # with news: decide again NEWS_LEAD before every later tip
+    official: bool = False         # with news: read the NBA's official injury report too (engine/injuries)
 
     def params(self) -> dict:
         out = {"model": self.model, "p_source": self.p_source, "floor_w": self.floor_w}
-        return {**out, "news": True, "recheck": self.recheck} if self.news else out
+        return {**out, "news": True, "recheck": self.recheck, **({"official": True} if self.official else {})} \
+            if self.news else out
 
 
 POLICIES = {
@@ -69,6 +73,8 @@ POLICIES = {
     "engine_news": Policy("engine_news", floor_w=0.1, news=True),
     "engine_min_news": Policy("engine_min_news", model="engine_min", floor_w=0.1, news=True),
     "engine_news_recheck": Policy("engine_news_recheck", floor_w=0.1, news=True, recheck=True),
+    "engine_official": Policy("engine_official", floor_w=0.1, news=True, official=True),
+    "engine_official_recheck": Policy("engine_official_recheck", floor_w=0.1, news=True, recheck=True, official=True),
 }
 
 
@@ -149,7 +155,7 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Pol
         "SELECT period, team_id, points FROM team_period_points WHERE season = ?", (season,))}
     all_teams = sorted({t for _, t in rosters})
     teams = teams or all_teams
-    news_tags = NewsTags.load(con) if any(p.news for p in policies) else None
+    news_tags = {o: (InjuryTags if o else NewsTags).load(con) for o in {p.official for p in policies if p.news}}
     outcomes = hist.outcomes(season)
     actual_fp: dict[tuple[int, str], float] = {}
     played: set[tuple[int, str]] = set()
@@ -197,7 +203,8 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Pol
                 for pol in policies:
                     if pol.news:
                         lu = _with_news(pol, any_look, elig, slots,
-                                        lambda at, m=pol.model: outlooks(m, news_tags.asof(day, at)))
+                                        lambda at, m=pol.model, src=news_tags[pol.official]:
+                                        outlooks(m, src.tonight(day, at)))
                         td.policy_fp[pol.name] = sum(act[p] for p in lu.starters)
                         td.policy_set[pol.name] = frozenset(lu.starters)
                         continue

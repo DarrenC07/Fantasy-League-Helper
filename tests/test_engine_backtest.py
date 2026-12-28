@@ -134,6 +134,27 @@ def test_stale_weeks_flags_a_finished_week_missing_from_the_store():
     assert bt.stale_weeks(h, 2027, (START + timedelta(days=36)).isoformat()) == [last]
 
 
+def test_reserved_weeks_stay_shut_until_both_are_final(monkeypatch):
+    wk = [week_of(START + timedelta(days=7 * i)) for i in range(5)]
+    monkeypatch.setattr(bt, "RESERVED_WEEKS", (wk[3], wk[4]))
+    today = (START + timedelta(days=30)).isoformat()
+    h = make_history(days=35, final_days=28)            # the first reserved week is over, the second isn't
+    sp = bt.split_weeks(h, 2027, (2027,))
+    assert [w for _, w in sp["validation"]] == wk[:3] and [w for _, w in sp["holdout"]] == [wk[3]]
+    assert bt.stale_weeks(h, 2027, today) == [wk[4]]                    # every --holdout run refuses
+    done = make_history(days=42, final_days=42)         # later weeks don't push them back into validation
+    sp = bt.split_weeks(done, 2027, (2027,))
+    assert [w for _, w in sp["validation"]] == wk[:3] and [w for _, w in sp["holdout"]] == wk[3:5]
+    assert bt.stale_weeks(done, 2027, (START + timedelta(days=43)).isoformat()) == []
+
+
+def test_reserved_weeks_of_another_season_change_nothing(monkeypatch):
+    monkeypatch.setattr(bt, "RESERVED_WEEKS", ("2031-01-06",))
+    h = make_history(days=35, final_days=35)
+    assert [w for _, w in bt.split_weeks(h, 2027, (2027,))["holdout"]] == bt.complete_weeks(h, 2027)[-2:]
+    assert bt.stale_weeks(h, 2027, (START + timedelta(days=36)).isoformat()) == []
+
+
 def test_final_without_period_or_box_score_is_not_a_missed_game():
     from engine.history import Game, History, TeamGame
     g = Game(1, 10, 2027, "2026-12-10", "2026-12-10T19:00:00", 52, 2, 3, True, 30.0, True, 25.0, {"PTS": 25})

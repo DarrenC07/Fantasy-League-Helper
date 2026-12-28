@@ -2,6 +2,8 @@
 
   python scripts/backfill.py                 # all steps (a few minutes; safe to repeat: every write is an upsert)
   python scripts/backfill.py --only feed lineups
+  python scripts/backfill.py --official      # this season's official injury reports (the NBA's site, no ESPN login):
+                                             #   one PDF per tip time, ~100 KB each, one at a time; missing ones only
   python scripts/backfill.py --counts        # row counts per table, nothing fetched
 
 Steps: schedule (pro schedule -> periods, future games), games (every player's per-game lines this season and
@@ -22,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core.config import load_config  # noqa: E402
 from core.espn_client import get_league_retry  # noqa: E402
 from engine import backfill as bf  # noqa: E402
-from engine import recorder, store  # noqa: E402
+from engine import official, recorder, store  # noqa: E402
 
 SEASONS_BACK = 3      # last season (league endpoint) + two older ones (public endpoint)
 
@@ -47,9 +49,24 @@ def scoreboard_days(con, league, today: date) -> list[date]:
     return [d for d in days if d.isoformat() not in have or d.isoformat() >= recent]
 
 
+def backfill_official(con, now: datetime) -> int:
+    first = con.execute("SELECT MIN(date) FROM periods WHERE season = (SELECT MAX(season) FROM periods)").fetchone()[0]
+    run = store.start_run(con, "backfill:official", now)
+    todo = official.due(con, now, first)
+    out = official.sync(con, todo, now)
+    store.finish_run(con, run, not out["failed"], repr(out))
+    print(f"{len(todo)} report times since {first}: {out}")
+    print("Players matched to nobody in the store (name, team, reports):")
+    for name, team, n in con.execute("SELECT player_name, team_id, COUNT(*) FROM official_status WHERE player_id IS NULL "
+                                     "AND player_name <> '' GROUP BY 1, 2 ORDER BY 3 DESC"):
+        print(f"  {name} ({team}): {n}")
+    return 1 if out["failed"] else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", nargs="+", choices=STEPS)
+    ap.add_argument("--official", action="store_true")
     ap.add_argument("--counts", action="store_true")
     a = ap.parse_args()
     con = store.connect()
@@ -57,6 +74,8 @@ def main() -> int:
         for t, n in store.counts(con).items():
             print(f"{t:<20} {n:>8}")
         return 0
+    if a.official:
+        return backfill_official(con, datetime.now())
     steps = a.only or STEPS
     cfg = load_config()
     league = get_league_retry(cfg, attempts=3, wait_s=20)
