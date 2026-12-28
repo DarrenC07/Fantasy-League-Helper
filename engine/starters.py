@@ -127,7 +127,7 @@ def message(hurt: list, said: dict, st: State, plan, failed: str | None, early: 
     for x in kept:
         ev = plan.outlooks[x.playerId].ev
         lines.append(f"Keep him in: {x.name} is still worth {ev:.1f} expected, more than anyone on the bench." if ev > 0 else
-                     f"Nobody on the bench has a game left to replace {x.name}.")
+                     f"Nobody{' else' if starts else ''} on the bench has a game left to replace {x.name}.")
     if p is not None:
         what = p.title.split(": ", 1)[-1]
         lines.append(f"Lineup `{p.id}`: {what}. {p.week_fp:+.1f} expected."

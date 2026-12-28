@@ -113,6 +113,15 @@ def test_a_starter_worth_keeping_and_one_nobody_can_replace(check, world):  # no
     assert "Nobody on the bench" in text
 
 
+def test_two_starters_out_and_one_on_the_bench(check, world):  # noqa: F811
+    world.build([player(1, "Star Guard", 1, 40, "PG"), player(2, "Big Center", 1, 30, "C", CENTER), player(3, "Third Guard", 3, 20, "UT"),
+                 player(4, "Bench Guard", 5, 15)])
+    ls.activate(replace(ls.current(), engine_posts=True, official_report=True))
+    world.rows = [(1, "Star Guard", "OUT"), (3, "Third Guard", "OUT")]
+    text, _ = check()
+    assert "Start instead: Bench Guard" in text and text.count("Nobody else on the bench has a game left to replace") == 1
+
+
 def test_the_alert_still_goes_out_when_the_lineup_fails(check, world, monkeypatch):  # noqa: F811
     world.rows = [(3, "Third Guard", "OUT")]
 
