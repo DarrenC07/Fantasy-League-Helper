@@ -75,3 +75,9 @@ def test_a_morning_after_snapshot_knows_that_nights_games():
 def test_nights_skip_opening_days_when_nobody_has_enough_games():
     h = hist_of({1: [20.0] * 14})
     assert {n.date for n in fit.nights(h, TABLE, {"news": NEWS}, 2027, day(0), day(4))} == {day(3), day(4)}
+
+
+def test_a_snapshot_before_the_games_does_not_know_that_nights_result():
+    h = hist_of({1: [20.0] * 7 + [None] * 3 + [20.0] * 4, 2: [20.0] * 14})          # OUT before day 10, then he plays it
+    (o,) = fit.dated_outs(recorded(None), h, {"curve": TABLE}, 2027, day(10), day(11))
+    assert o.p["curve"] == 0.2 and o.played                 # still three games and tonight's missed, as it looked then
