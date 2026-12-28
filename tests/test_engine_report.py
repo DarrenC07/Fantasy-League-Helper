@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from agents import web_news
 from core import league_settings as ls
 from core.proposal import Proposal
 from engine import live, moves, official, report, store
@@ -38,6 +39,7 @@ def world(monkeypatch):
             raise OSError("no route")
         return official.Report(stamp, [official.Row(day(TARGET), t, n, s, "") for t, n, s in w.rows])
     monkeypatch.setattr(official, "fetch", fetch)
+    monkeypatch.setattr(web_news, "activate", lambda now: None)         # it reads the web and writes cache/web_news.json
     monkeypatch.setattr(report, "matchup", lambda *a, **k: None)
     monkeypatch.setattr(report, "digest", lambda *a, **k: None)
     monkeypatch.setattr(report, "league_watch", lambda *a, **k: None)
