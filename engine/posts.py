@@ -195,7 +195,9 @@ def status_forms(r: EngineReport) -> list[tuple[str, ...]]:
     day = r.lineup.day
     got = []
     for c in r.lineup.cands:
-        s = r.injuries.status(c.player_id, day)
+        s, a = r.injuries.status(c.player_id, day), _asset(r, c.player_id)
+        if s is None and a is not None and a.tag not in (None, "ACTIVE"):
+            s = a.tag, "ESPN"
         if s and s[0] not in ("AVAILABLE", "BACK") and c.has_game:
             got.append(f"{c.name} {s[0]} ({s[1]})")
     if not got and not r.injuries.early:

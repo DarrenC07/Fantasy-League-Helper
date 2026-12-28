@@ -85,6 +85,14 @@ def test_a_plan_that_drops_the_same_player_as_a_proposed_move_says_which_one_hol
     assert "if you don't make" not in posts.post_text(r)
 
 
+def test_espns_own_tag_is_named_when_nothing_else_is_reported(world):  # noqa: F811
+    roster = ours()
+    roster[2].injuryStatus = roster[3].injuryStatus = "DAY_TO_DAY"
+    world.build(roster).rows = [(3, "Third Guard", "AVAILABLE")]
+    line = line_with(posts.post_text(world.run()), "Injury statuses")
+    assert "Bench Guard DAY_TO_DAY (ESPN)" in line and "Third Guard" not in line          # the report has cleared Third
+
+
 def test_a_name_ending_in_a_period_gets_no_second_one():
     assert posts.tidy("drop Derrick Jones Jr.. +26.5 this week") == "drop Derrick Jones Jr. +26.5 this week"
     assert posts.tidy("Report: more to come... and so on.") == "Report: more to come... and so on."
