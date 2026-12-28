@@ -45,6 +45,8 @@ catch it.
 - **`scripts/`** are thin entry points. Because agents return data instead of printing, the morning
   report, the command-line tools and the live alerts share one code path and produce the same numbers
   and the same proposal ids.
+- **`engine/`** is the rebuilt valuation, described in the "Engine rebuild" sections. With `engine_posts` on, every
+  full run and alert comes from it (see "Engine rebuild: posts and alerts"); the agents above are the fallback.
 
 ## League settings
 
@@ -63,7 +65,9 @@ per run from the league's ESPN settings:
 
 Two options aren't in ESPN's API, so they live in an optional `league.toml`:
 `weekly_top_n_bonus` (some leagues award an extra point for finishing in the top N of the week's
-scoring; off by default) and `timezone` (for report times and alert hours; default US/Eastern).
+scoring; off by default) and `timezone` (for report times and alert hours; default US/Eastern). The same
+file holds the rebuilt engine's three switches, all off by default: `engine_posts`, `official_report`
+and `absence_curve`.
 
 The user's team is found from the login: the SWID cookie in `.env` is matched against each team's
 owners. `ESPN_TEAM_ID` overrides it for co-managed teams.
@@ -535,7 +539,7 @@ Friday's game"), so `engine/news_tags.py` rebuilds the tag as it stood at any mo
 - **Timelines**: "will miss four to six weeks" counts as out to the far end (6 of 330 such games were played). After a game he
   is ruled out of with nothing else said, the streak table is read one game further on.
 - **Use**: P(plays) for the day, and which teammates sit tonight or are back. `Policy(news=True)` in the lineup replay,
-  `MovePolicy(news=True)` in the move replay. Still opt-in: the live plans start reading it at the cutover.
+  `MovePolicy(news=True)` in the move replay. Live, the engine's posts and alerts read it.
 - **Lineups**: +0.83 FP per team-day over the engine without news (interval +0.34 to +1.37), half of what knowing exactly
   who plays would give. Deciding again before every later tip added nothing measurable.
 - **Add/drop**: +66 FP per team-week over the same engine without news (+30 to +100; +35 [+7, +64] without its best week).
@@ -549,8 +553,8 @@ Friday's game"), so `engine/news_tags.py` rebuilds the tag as it stood at any mo
 
 ## Engine rebuild: the official injury report and how long absences run
 
-Built and measured on days before Dec 28; whether it goes into the cutover is decided on two later weeks, by rules written
-before reading them. Until then the live plans are unchanged.
+Built and measured on days before Dec 28; whether it stays is decided on two later weeks, by rules written before reading
+them. Until then each has its own switch: the curve for every plan, the report for lineups and alerts only.
 
 - **Source** (`engine/official.py`): the NBA publishes every team's injury list as a PDF, every 15 minutes, with a status per
   game (out, doubtful, questionable, probable, available) and the reason. The recorder fetches the reports that matter for the
@@ -603,6 +607,38 @@ running ones are. Weights are least squares on past seasons (`scripts/fit_minute
 - **Holdout**: next-day MAE -0.04 (-0.10 to +0.04), but bias -0.55 against the engine's -0.35, past the limit set beforehand
   (0.15 further from zero). Not adopted: the engine's own minutes stay.
 
+## Engine rebuild: posts and alerts
+
+With `engine_posts` on, the morning report, the post-final run, the re-checks, the re-run after a move and the alerts all
+come from the engine, so no two disagree. Off, the older agents run exactly as before.
+
+- **One run** (`engine/report.py`): injury data first, then lineup, add/drops and IR moves, then the extras (the plan for
+  players still out on IR, trades, matchup projection, news digest, league section). An extra that fails is named in the
+  post. If the lineup or the moves fail, the older agents' post goes out and its first line says so.
+- **Injury data before the run** (`engine/live.py`): ESPN's news for the user's roster, the opponent's and the top free
+  agents, and with `official_report` on, the newest official report. Lineups and alerts read both; add/drops, IR moves and
+  trades read the news only. A move naming a player the report has out or doubtful says so, at an unchanged value. A
+  source that can't be read is named, and the run goes on without it.
+- **The right day's roster**: from a night's first tip until ESPN's overnight rollover, a move the user makes shows only in
+  the next day's roster. The engine reads that one for add/drops, IR moves and trades (and for the lineup once every game has
+  tipped), so a late-night post doesn't propose a move already made. The older agents read the current day's.
+- **Early runs**: the report's rates were measured 45 minutes before a tip. More than 75 minutes before the first one, or
+  with an old report, statuses are marked early, and "not on his team's list" isn't read as healthy.
+- **The post** (`engine/posts.py`) reads in order of urgency inside Discord's 2,000 characters: IR lock, what to do before
+  the next tip, the rest. Each move says what, why, points this week and rest of season, what it gives up, the deadline and
+  its id. Too long, it is shortened from the end up. Trade ideas stay in the report as a fairness check, since the replays
+  showed no gain from them.
+- **Players still out on IR** get one line each: the move to make once ESPN clears them, valued as if just cleared.
+- **Nothing new, no post**: re-checks are compared by the moves themselves, without their deadlines and without which idle
+  player makes room in a lineup. A quiet re-check keeps the posted ids in the day's proposal file, so they can still be decided.
+- **Starter alerts** (`engine/starters.py`): while a player of the user's has a tip ahead, each 5-minute poll reads his news
+  and, at most once per 15 minutes, the newest official report. A starter whose status got worse, to questionable or below,
+  sets off one message: who to start instead, his expected points and lock time. Once per change; what a full post already
+  said isn't repeated.
+- **Alerts** (`engine/alerts.py`): a player another team drops is valued by the same move search as the full run, and a
+  completed trade by both rosters before and after it. The engine isn't started when the scheduled task has under three
+  minutes left.
+
 ## Design choices
 
 - **Proposals are the only output that asks for action.** Each one has a stable id: a short SHA-256 of
@@ -613,8 +649,9 @@ running ones are. Weights are least squares on past seasons (`scripts/fit_minute
   all of them at once.
 - **Seed, then diff.** Every state file (seen transactions, news, player teams, injury status) starts with
   a quiet first run and afterwards reports only changes, so a restart never replays old events.
-- **Failures stay contained.** News or adjustments failing never sinks the morning report; ESPN errors
-  back off exponentially, with one Discord warning per outage.
+- **Failures stay contained.** News or adjustments failing never sinks the morning report; a failing engine
+  run falls back to the older agents and says so; ESPN errors back off exponentially, with one Discord
+  warning per outage.
 - **Secrets and private data stay out of the repository.** ESPN cookies and the webhook URL live only in
   `.env` and are never printed. `scripts/leak_scan.py` checks tracked files, staged changes and the full
   history for those secrets and for the league's team and manager names, read live from ESPN.
@@ -625,5 +662,5 @@ running ones are. Weights are least squares on past seasons (`scripts/fit_minute
 ## What's next
 
 - **Engine rebuild, next steps**: judge the official report and the absence curve on the two reserved weeks by the rules
-  written beforehand, then the cutover from the agents: the live plans read the news tags (and what is adopted here) before
-  each re-check.
+  written beforehand, and set their switches to match. Then move the remaining command-line tools to the engine and retire
+  the agents.

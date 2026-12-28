@@ -256,14 +256,15 @@ def fetch(at: datetime) -> list[list[Token]] | None:
     return pages
 
 
-def sync(con, wanted: Iterable[datetime], now: datetime, get=fetch, pause: float = PAUSE_S, log=print) -> dict[str, int]:
+def sync(con, wanted: Iterable[datetime], now: datetime, get=fetch, pause: float = PAUSE_S, log=print,
+         steps: int = STEPS_BACK) -> dict[str, int]:
     """Store the reports stamped at `wanted` that aren't stored yet, or the one before a report that was never published
-    (up to STEPS_BACK earlier). One that can't be read is logged and left for the next run."""
+    (up to `steps` earlier). One that can't be read is logged and left for the next run."""
     out = {"reports": 0, "missing": 0, "failed": 0}
     known = {r[0]: r[1] for r in con.execute("SELECT report_at, n_rows FROM official_reports")}
     match = None
     for slot in sorted(set(wanted)):
-        for at in (slot - EVERY * k for k in range(STEPS_BACK + 1)):
+        for at in (slot - EVERY * k for k in range(steps + 1)):
             key = store.iso(at)
             if key in known:
                 if known[key] is None:

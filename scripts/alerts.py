@@ -23,7 +23,7 @@ from agents.live_alerts import POLL_SECONDS, Backoff, in_active_hours, poll  # n
 from core.config import ConfigError, load_config  # noqa: E402
 from core.league_settings import tz_label  # noqa: E402
 from core.espn_client import ESPNAuthError, get_league, get_my_team  # noqa: E402
-from agents.orchestrator import summary_text  # noqa: E402
+from agents.orchestrator import is_engine, mark_posted, rerun_text  # noqa: E402
 from core.notify import send  # noqa: E402
 
 REFRESH_MINUTES = 60   # rebuild the League (rosters, player names) at least this often
@@ -54,7 +54,8 @@ def run_once(cfg, state: Backoff, notify: bool, force: bool, session: dict) -> N
     try:
         if "league" not in session or (now - session["at"]).total_seconds() > REFRESH_MINUTES * 60:
             refresh()
-        res = poll(session["league"], session["me"], cfg.year, now, refresh=refresh)
+        res = poll(session["league"], session["me"], cfg.year, now, refresh=refresh,
+                   time_left=lambda: TASK_LIMIT_S - (time.monotonic() - STARTED))
     except (ConfigError, ESPNAuthError) as e:
         state.save()
         raise SystemExit(f"ERROR: {e}")
@@ -101,8 +102,11 @@ def track(cfg, now, notify: bool, session: dict, refresh) -> None:
         return
     text = "Action tracking:\n" + "\n".join(f"- {x}" for x in tracking_lines(rep, short=True))
     if daily is not None:
-        text += "\n\nRe-run after your move (new proposals):\n" + summary_text(daily)
-    out(text, notify and bool(rep.by("taken") or rep.by("cancelled")))  # expiries: log only
+        text = rerun_text(text, daily)
+    post = notify and bool(rep.by("taken") or rep.by("cancelled"))      # expiries: log only
+    out(text, post)
+    if post and daily is not None and is_engine(daily):                 # the next re-check has nothing to repeat
+        mark_posted(daily, now)
 
 
 def main() -> int:

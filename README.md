@@ -16,6 +16,7 @@ It only reads from ESPN and never writes to it. The system proposes, alerts, and
 - **Real-time alerts:** polls the league activity feed every 5 minutes and posts each new add, drop, and trade to Discord. When another team drops someone worth more than our weakest player, the alert is marked ACT NOW (free agent) or CLAIM EARLY (on waivers) and comes with a ready-made proposal.
 - **News pipeline:** merges and de-duplicates player news from ESPN, RotoWire, and NBC Sports, flags urgent items (injuries, role changes, trades), and detects team changes and injury-status changes, such as a pushed-back return date, even when there is no news item.
 - **Projection adjustments:** scales rest-of-season value by each player's likely availability, plus temporary role multipliers and back-to-back rest patterns, all validated against game logs.
+- **Rebuilt engine:** a second valuation engine, backtested on past seasons and replayed against real decisions, behind switches in `league.toml`. With them on, every report, re-check and alert comes from it. It reads player news and the NBA's official injury report first, and alerts within minutes when a starter is ruled out, with who to start instead. If it fails, the original agents' post goes out.
 - **Decision log:** `scripts/decide.py` records each approve/reject, with trades needing an extra confirmation flag.
 - **Action tracking:** every alert poll and daily run compares my own ESPN moves (found by team id in the activity feed) and that day's roster slots with the open proposals. Each proposal is logged as taken (with ESPN's timestamp) or not taken once its deadline passes. After a match, proposals that conflict with it (same drop, same IR player, same lineup day) are cancelled and the agents run again.
 
@@ -81,8 +82,9 @@ core/      league settings, scoring, ESPN client, projection, consistency, timin
            proposals, notifications
 agents/    lineup optimizer, waiver scout, IR options, trade analyst, league watcher,
            live alerts, news (ESPN + web), projection adjustments, action tracker, orchestrator
-engine/    the rebuilt engine (in progress): SQLite store, ESPN backfill, daily recorder, backtest harness,
-           per-game projection, P(plays), lineup optimizer, add/drop and IR moves, replays of past decisions
+engine/    the rebuilt engine: SQLite store, ESPN backfill, daily recorder, backtest harness, per-game
+           projection, P(plays), lineup optimizer, add/drop and IR moves, replays of past decisions,
+           posts and alerts (behind switches)
 scripts/   command-line entry points, Task Scheduler wrappers, and scheduler.py (host runner)
 deploy/    Dockerfile, docker-compose.yml and a systemd unit for running it on a server
 tests/     unit tests on synthetic rosters, game logs, feeds and news
@@ -122,6 +124,9 @@ The cookies and webhook URL are kept only in `.env`, which is gitignored.
 | --- | --- |
 | `weekly_top_n_bonus` | Extra league point for finishing in the top N of the week's points. `0` (default) = off |
 | `timezone` | Time zone for report times and the alerts' polling hours. Default `US/Eastern` |
+| `engine_posts` | Reports, re-checks and alerts from the rebuilt engine. Default `false`: the original agents |
+| `official_report` | The engine's lineups and starter alerts also read the NBA's official injury report. Default `false` |
+| `absence_curve` | The engine's measured curve for how long absences last, in every plan. Default `false` |
 
 ## Usage
 
@@ -192,7 +197,9 @@ I built this with Claude Code as an AI pair programmer. I set the requirements a
       on the locked holdout), and projected minutes from who is out (not adopted: too much bias)
 - [x] Engine rebuild, injury data: the NBA's official injury report as a source, P(plays) refit by status and player tier,
       absences measured past ESPN's return date; adoption to be decided on two reserved weeks
-- [ ] Engine rebuild: cutover from the agents
+- [x] Engine rebuild, phase G part 1: reports, re-checks and alerts on the engine behind switches, injury data read
+      before each run, an alert when a starter is ruled out, the original agents as the fallback
+- [ ] Engine rebuild, phase G part 2: the last tools moved over, the original agents retired
 
 ## License
 

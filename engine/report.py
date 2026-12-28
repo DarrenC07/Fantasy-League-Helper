@@ -1,0 +1,170 @@
+"""One full run of the engine: the daily report, the game-night runs and the re-run after a move all come from `run()`.
+Read-only: it proposes, never moves. engine/posts.py turns an `EngineReport` into the Discord text and the report file.
+
+The switches (league.toml, core/league_settings.py): `official_report` lets the lineup read the NBA's report,
+`absence_curve` puts the measured absence curve into every P(plays) for days ahead. Add/drops, IR moves and trades read
+the news only; a move that names a player the official report has OUT or DOUBTFUL says so in its checks, at the same value.
+
+Lineup, add/drops and IR moves are the run: if they fail, it fails, and the caller falls back to the older agents
+(agents/orchestrator.run_daily). The plan for players still OUT on IR, trades, the matchup projection, the news digest and
+the league section are extras: one that fails is named in `notes`. The last three still come from the older agents.
+"""
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from core.league_settings import current
+from core.proposal import Proposal
+from core.run_schedule import recheck_runs
+from core.timing import decision_window
+from engine import lineup as lineups
+from engine import live, moves, official, store
+from engine import trades as trading
+from engine.news_tags import NEWS_RATE
+
+
+@dataclass
+class EngineReport:
+    now: datetime
+    team_name: str
+    win: object                         # core.timing.Window
+    injuries: live.Injuries
+    lineup: lineups.LineupPlan
+    moves: moves.MovesPlan
+    ir_plans: list[moves.Move]          # what to do when ESPN clears the players still OUT on IR
+    trades: trading.TradePlan | None = None
+    week: object = None                 # agents.league_watcher.WeekProjection
+    news: object = None                 # agents.news_digest.NewsDigest
+    watch: object = None                # agents.league_watcher.WatchReport
+    proposals: list[Proposal] = field(default_factory=list)     # lineup, IR moves, add/drops, then trades
+    notes: list[str] = field(default_factory=list)              # sources and parts that failed
+    tracking: object = None             # agents.action_tracker.TrackReport from just before this run
+
+    @property
+    def actions(self) -> list[Proposal]:
+        """What the post proposes: everything but the trades, which stay in the report as a fairness check."""
+        return [p for p in self.proposals if p.kind != "trade"]
+
+    @property
+    def next_check(self) -> datetime | None:
+        """The next planned re-check of the day these moves are for."""
+        return next((r.at for r in recheck_runs(self.win.target_slate) if r.at > self.now), None)
+
+
+def run(league, me, year: int, now: datetime | None = None, get=None) -> EngineReport:
+    from agents import web_news
+    from agents.news_digest import opponent
+    from agents.orchestrator import drop_expired
+    now, s, notes = now or datetime.now(), current(), []
+
+    def extra(what: str, f, *args, **kw):
+        try:
+            return f(*args, **kw)
+        except Exception as e:  # noqa: BLE001 - never worth the lineup and the moves
+            notes.append(f"{what} failed ({type(e).__name__}).")
+            print(f"{what} failed ({type(e).__name__}: {e})")
+            return None
+
+    win = decision_window(league, now)
+    tonight, later, stale = live.rosters(league, win)
+    notes += [stale] if stale else []
+    mine = live.our_team(later, me)
+    opp = extra("Looking up the opponent", opponent, league, me)
+    opp = live.our_team(later, opp) if opp is not None else None
+    free = moves.fetch_pool(league)
+    ours = [p.playerId for t in (mine, opp) if t is not None for p in t.roster]
+    with store.opened() as con:
+        inj = live.gather(con, league, now, win.target_slate.first_tip, ours, report=s.official_report, get=get,
+                          pause=official.PAUSE_S)
+        same, day = live.models(con, win)
+        plan = lineups.plan_live(con, tonight, live.our_team(tonight, me), win, now, news=inj.tonight(day), **same)
+        mv = moves.plan_live(con, later, mine, win, now, pool_raw=free, headlines=inj.news, **same)
+        deals = extra("The trade check", trading.plan_live, con, later, mine, win, now, pool_raw=free, headlines=inj.news, **same)
+        todo = mv.proposals()
+        news = trading.latest_news(con, {pid for p in todo for pid in players_in(p)}, now)
+    cleared = extra("The plan for players still OUT on IR", moves.when_cleared, mv.board, mv.ros_w, same["table"]) or []
+    out = EngineReport(now, me.team_name, win, inj, plan, mv, cleared, deals)
+    for p in todo:
+        p.checks += [f"[News] {name}: {news[pid]}" for pid, name in players_in(p).items() if pid in news]
+    out.proposals, expired = drop_expired([p for p in [plan.proposal()] if p] + todo
+                                          + (deals.proposals() if deals else []), now)
+    for p in expired:   # safety net: a move whose deadline has passed is never sent
+        print(f"dropped expired proposal {p.id} ({p.title}): deadline {p.closes_at:%a %H:%M} already passed")
+    add_checks(out)
+
+    extra("The web news", web_news.activate, now)
+    scored = later if win.phase == "stats_final" else league       # until then, tonight's starters still score
+    out.week = extra("The matchup projection", matchup, scored, live.our_team(scored, me), year, win, now, free)
+    out.news = extra("The news digest", digest, later, mine, opp, mv, now)
+    market = getattr(deals, "market", None)
+    out.watch = extra("The league section", league_watch, scored, live.our_team(scored, me), year, now, out.week,
+                      assess=(lambda tr: trading.completed(market, deals.names, tr)) if market else None)
+    out.notes = inj.problems + notes
+    return out
+
+
+PLAYER_KEYS = (("add_id", "add"), ("drop_id", "drop"), ("activate_id", "activate"), ("to_ir_id", "to_ir"))
+
+
+def players_in(p: Proposal) -> dict[int, str]:
+    """{player id: name} of the players a roster move or a trade names (a lineup carries its own statuses)."""
+    m = p.move
+    out = {m[i]: m[n] for i, n in PLAYER_KEYS if m.get(i) is not None}
+    for ids, names in (("give_ids", "give"), ("get_ids", "get")):
+        out |= dict(zip(m.get(ids) or [], m.get(names) or []))
+    return out
+
+
+def report_checks(p: Proposal, plan: moves.MovesPlan, inj: live.Injuries) -> list[str]:
+    """A line for each player in the move whom the official report has OUT or DOUBTFUL. The value stays as it is."""
+    out = []
+    for pid, name in players_in(p).items():
+        if hit := inj.ruled_out(pid, plan.days):
+            day, status = hit
+            look = plan.board.outlooks.get(day, {}).get(pid)
+            counted = look is not None and look.p <= NEWS_RATE["DOUBTFUL"]       # ESPN's tag or the news has it too
+            out.append(f"The official injury report ({inj.report_at:%a %H:%M}) has {name} {status} for "
+                       f"{datetime.fromisoformat(day):%a %b %d}." + ("" if counted else " This move's value doesn't count that."))
+    return out
+
+
+def add_checks(r: EngineReport) -> None:
+    """What the proposals don't know about each other or can't count yet, as check lines."""
+    dropped = {}
+    for p in r.proposals:
+        p.checks[:0] = report_checks(p, r.moves, r.injuries)
+        if p.kind in ("add_drop", "ir") and p.move.get("drop"):
+            tip = r.lineup.tips.get(p.move["drop_id"])
+            if not (p.move.get("via") == "waivers" and tip and p.closes_at and p.closes_at > tip):  # else he plays first
+                dropped.setdefault(p.move["drop"], p.id)
+    for p in r.proposals:
+        if p.kind == "lineup":
+            p.checks += [f"{n} is also the drop in `{dropped[n]}`: if you make that move, do it first and wait for the new "
+                         "lineup (it follows within 5 minutes)."
+                         for n, _, to in p.move["changes"] if to != "BE" and n in dropped]
+
+
+# ---------------- extras from the older agents ----------------
+
+def matchup(league, me, year: int, win, now: datetime, free):
+    """Every team's projected matchup total (our score against the opponent's and the weekly top-N race), saved for the
+    alerts' before / after of a trade."""
+    from agents import adjustments
+    from agents.league_watcher import week_projection
+    from agents.live_alerts import save_week_totals
+    adjustments.activate(league, win, now, free)
+    week = week_projection(league, me, year, win, now)
+    save_week_totals(week, now)
+    return week
+
+
+def digest(league, me, opp, mv: moves.MovesPlan, now: datetime):
+    """News since the last report on our players, the opponent's and the free agents worth most to us."""
+    from agents.news_digest import TOP_FA, run_news, save_watch
+    fas = [(m.add.player_id, m.add.name) for m in mv.result.best_by_add[:TOP_FA]]
+    save_watch(league.currentMatchupPeriod, opp, fas, now)          # the alert poll's opponent
+    return run_news(league, me, opp, fas, now, "report")
+
+
+def league_watch(league, me, year: int, now: datetime, week, assess=None):
+    from agents.league_watcher import run_watch
+    return run_watch(league, me, year, now, week, assess=assess)

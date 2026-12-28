@@ -1,4 +1,4 @@
-"""Daily run: action tracking -> all agents -> reports/YYYY-MM-DD.md (+ .proposals.json) -> Discord summary.
+"""Daily run: action tracking -> a full run -> reports/YYYY-MM-DD.md (+ .proposals.json) -> Discord summary.
 
 Tracking first (agents/action_tracker.py): our ESPN moves vs the open proposals, logged to reports/decisions.jsonl.
 This run is then the recompute after any match. Read-only toward ESPN. The game-night runs (scripts/game_night.py)
@@ -11,12 +11,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agents.orchestrator import run_tracked, summary_text, write_report  # noqa: E402
+from agents.orchestrator import mark_posted, post_text, run_tracked, write_report  # noqa: E402
 from core.config import ConfigError, load_config  # noqa: E402
 from core.espn_client import NETWORK_ERRORS, ESPNAuthError, get_league_retry, get_my_team  # noqa: E402
 from core.notify import send  # noqa: E402
-from core.run_schedule import RunState, record_full_run  # noqa: E402
-from agents.orchestrator import post_signature  # noqa: E402
+from core.run_schedule import record_full_run  # noqa: E402
 
 
 def main() -> int:
@@ -40,13 +39,11 @@ def main() -> int:
     report = run_tracked(league, me, cfg.year, now)
     path = write_report(report)
     record_full_run(now)
-    print(summary_text(report))
+    print(post_text(report))
     print(f"\nWrote {path}")
     if not args.no_notify:
-        print(send(summary_text(report), attach=None if args.no_attach else path)[1])
-        st = RunState.load()
-        st.last_posted = post_signature(report)
-        st.save(datetime.now())
+        print(send(post_text(report), attach=None if args.no_attach else path)[1])
+        mark_posted(report, datetime.now())
     return 0
 
 

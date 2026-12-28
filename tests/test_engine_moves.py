@@ -354,3 +354,33 @@ def test_a_mirrored_ir_move_needs_an_open_ir_slot_on_the_path():
     path = {1: "IR", 2: "BE"}
     assert mr._follow_ir(path, {2: "IR", 1: "BE"}, set(), ir_slots=1) == {1}
     assert path == {1: "BE", 2: "IR"}                       # the manager's swap: the slot is freed first
+
+
+# ---------------- the plan for players still out on IR ----------------
+
+def test_when_cleared_gives_each_player_still_out_on_ir_one_option_with_a_drop_of_his_own():
+    # 4 is healthy (his fix is real and comes first: drops 3, the cheapest); 5 is still OUT: once cleared he costs 2.
+    b = board([r(1), r(2, fpg=8), r(3, fpg=6), r(4, slot="IR", tag="ACTIVE"), r(5, slot="IR", tag="OUT")], [fa(9, fpg=5)],
+              {1: 30, 2: 8, 3: 6, 4: 20, 5: 25, 9: 5}, ir_slots=2)
+    res = mv.evaluate(b, 0.25)
+    assert [(f.activate.player_id, f.drop.player_id) for f in res.ir_fixes] == [(4, 3)]
+    (plan,) = mv.when_cleared(b, 0.25)
+    assert (plan.activate.player_id, plan.drop.player_id) == (5, 2)
+    assert plan.week_gain > 0 and not plan.activate.out
+    assert mv.when_cleared(board([r(1), r(5, slot="IR", tag="OUT", out_for_season=True)], [fa(9)], {1: 30, 5: 0, 9: 5})) == []
+
+
+def test_evaluate_only_one_free_agent_gives_the_move_he_has_in_the_full_run():
+    b = board([r(1), r(2), r(3, fpg=6)], [fa(8, fpg=25), fa(9, fpg=5)], {1: 30, 2: 20, 3: 6, 8: 25, 9: 5})
+    full, one = mv.evaluate(b, 0.25), mv.evaluate(b, 0.25, only={9})
+    assert [m.add.player_id for m in one.best_by_add] == [9]
+    a, b_ = next(m for m in full.best_by_add if m.add.player_id == 9), one.best_by_add[0]
+    assert (a.drop.player_id, a.score) == (b_.drop.player_id, b_.score)
+
+
+def test_when_cleared_counts_the_drops_games_up_to_the_return():
+    # 5 is back on the last day: only that day is lost for the drop (6) and won for him (25).
+    b = board([r(1), r(2, fpg=8), r(3, fpg=6), r(5, slot="IR", tag="OUT", expected_return=DAYS[2])], [fa(9, fpg=5)],
+              {1: 30, 2: 8, 3: 6, 5: 25, 9: 5})
+    (plan,) = mv.when_cleared(b, 0.25)
+    assert plan.drop.player_id == 3 and plan.week_gain == pytest.approx(25 - 6)

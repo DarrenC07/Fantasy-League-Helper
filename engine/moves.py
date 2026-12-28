@@ -38,7 +38,7 @@ closes_at.
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 
-from engine.availability import StreakTable
+from engine.availability import StreakTable, p_plays
 from engine.lineup import FLOOR_W, Cand, Outlook, optimize
 
 BASE_POSITIONS = ("PG", "SG", "SF", "PF", "C")
@@ -272,20 +272,19 @@ def forced_drop(board: Board, keep: set[int] = frozenset()) -> Asset | None:
                default=None)
 
 
-def evaluate(board: Board, w_ros: float = ROS_WEIGHTS["normal"], min_score: float = MIN_SCORE,
-             add_cands: int = ADD_CANDS, drop_cands: int = DROP_CANDS, drop_w: float = DROP_WEIGHT, repl_rank: int = 1,
-             ros_mode: str = ROS_MODE, min_edge: float = MIN_EDGE) -> MovesResult:
+def _outs(active: list[Asset]) -> list[Asset]:
+    """The OUT players on the active roster, the longest absence first (who goes to IR)."""
+    return sorted((a for a in active if a.out), key=lambda a: (a.out_for_season, a.expected_return or "9999"), reverse=True)
+
+
+def _ir_fixes(board: Board, healthy_ir: list[Asset], base: float, repl, w_ros: float, drop_cands: int, drop_w: float,
+              repl_rank: int) -> list[Move]:
+    """The best way back for each healthy player on IR (a swap with an OUT player, an open spot, else the cheapest drop):
+    every one uses its own."""
     active = board.active
     ids = {a.player_id for a in active}
-    base = board.week_ev(ids)
-    repl = _replacement(board)
-    healthy_ir = [a for a in board.on_ir if a.tag is not None and not a.out]     # unknown tag: not judged
-    open_ir = max(0, board.ir_slots - len(board.on_ir))
     open_spots = max(0, board.active_cap - len(active))
-    outs = sorted((a for a in active if a.out),
-                  key=lambda a: (a.out_for_season, a.expected_return or "9999"), reverse=True)
-
-    # healthy-on-IR fixes first (they block adds under ESPN's IR lock)
+    outs = _outs(active)
     fixes: list[Move] = []
     note = "{} is no longer OUT: the IR roster lock blocks every add until he is activated."
     swap_outs, spots = list(outs), open_spots
@@ -321,25 +320,47 @@ def evaluate(board: Board, w_ros: float = ROS_WEIGHTS["normal"], min_score: floa
         if best:
             fixes.append(best)
             gone.add(best.drop.player_id)
+    return fixes
+
+
+def _after(board: Board, fixes: list[Move]) -> Board:
+    """The board with these IR moves made."""
+    roster = {a.player_id: a for a in board.roster}
+    for f in fixes:
+        if f.activate:
+            roster[f.activate.player_id] = _reslot(f.activate, "BE")
+        if f.to_ir:
+            roster[f.to_ir.player_id] = _reslot(f.to_ir, "IR")
+        if f.drop:
+            roster.pop(f.drop.player_id, None)
+    return replace(board, roster=list(roster.values()), _cache=board._cache)
+
+
+def evaluate(board: Board, w_ros: float = ROS_WEIGHTS["normal"], min_score: float = MIN_SCORE,
+             add_cands: int = ADD_CANDS, drop_cands: int = DROP_CANDS, drop_w: float = DROP_WEIGHT, repl_rank: int = 1,
+             ros_mode: str = ROS_MODE, min_edge: float = MIN_EDGE, only: set[int] | None = None) -> MovesResult:
+    """`only`: judge just these free agents (their moves are the ones the full run finds)."""
+    active = board.active
+    ids = {a.player_id for a in active}
+    base = board.week_ev(ids)
+    repl = _replacement(board)
+    healthy_ir = [a for a in board.on_ir if a.tag is not None and not a.out]     # unknown tag: not judged
+    open_ir = max(0, board.ir_slots - len(board.on_ir))
+    open_spots = max(0, board.active_cap - len(active))
+    outs = _outs(active)
+
+    # healthy-on-IR fixes first (they block adds under ESPN's IR lock)
+    fixes = _ir_fixes(board, healthy_ir, base, repl, w_ros, drop_cands, drop_w, repl_rank)
 
     # add moves, on the roster as it stands after the IR fixes (they come first: the IR lock)
     if fixes:
-        roster = {a.player_id: a for a in board.roster}
-        for f in fixes:
-            if f.activate:
-                roster[f.activate.player_id] = _reslot(f.activate, "BE")
-            if f.to_ir:
-                roster[f.to_ir.player_id] = _reslot(f.to_ir, "IR")
-            if f.drop:
-                roster.pop(f.drop.player_id, None)
-        board = replace(board, roster=list(roster.values()), _cache=board._cache)
+        board = _after(board, fixes)
         active = board.active
         ids = {a.player_id for a in active}
         base_fixed = board.week_ev(ids)
         open_ir = max(0, board.ir_slots - len(board.on_ir))
         open_spots = max(0, board.active_cap - len(active))
-        outs = sorted((a for a in active if a.out),
-                      key=lambda a: (a.out_for_season, a.expected_return or "9999"), reverse=True)
+        outs = _outs(active)
     else:
         base_fixed = base
     late = {a.player_id: a.available_from for a in board.pool if a.available_from > board.day}
@@ -347,7 +368,8 @@ def evaluate(board: Board, w_ros: float = ROS_WEIGHTS["normal"], min_score: floa
                                    if a.available_from <= d) for a in board.pool}
     by_week = sorted(board.pool, key=lambda a: -week_ev_of[a.player_id])[:add_cands]
     by_ros = sorted(board.pool, key=lambda a: -board.per_game.get(a.player_id, 0.0))[:ROS_CANDS]
-    cands = list({a.player_id: a for a in by_week + by_ros}.values())
+    cands = list({a.player_id: a for a in by_week + by_ros}.values()) if only is None else \
+        [a for a in board.pool if a.player_id in only]
     drops = _drop_order(board, active, repl, set(), drop_w, repl_rank)
     out: list[Move] = []
     for a in cands:
@@ -386,6 +408,37 @@ def evaluate(board: Board, w_ros: float = ROS_WEIGHTS["normal"], min_score: floa
             out.append(best)
     out.sort(key=lambda m: -m.score)
     return MovesResult([m for m in out if m.score > min_score], fixes, healthy_ir, out, base)
+
+
+def when_cleared(board: Board, w_ros: float = ROS_WEIGHTS["normal"], table: StreakTable | None = None) -> list[Move]:
+    """For each player still OUT on IR (not for the season), the earliest return first: the move that brings him back once
+    ESPN clears him, on the roster the moves before it leave and over the matchup days from his expected return. With
+    `table`, he plays those days at the rate of a player just cleared (today's outlooks still have him OUT). A plan to
+    know ahead of time, not a move for now: an OUT player may stay on IR."""
+    repl = _replacement(board)
+
+    def cleared(b: Board, a: Asset) -> Board:
+        b = replace(b, days=[d for d in b.days if d >= (a.expected_return or "")], _cache={})
+        if table is None:
+            return b
+        av = p_plays(table, 0, a.fpg or 0.0, "ACTIVE")
+        looks = {d: day | {a.player_id: replace(day[a.player_id], avail=av)} if a.player_id in day else day
+                 for d, day in b.outlooks.items()}
+        return replace(b, outlooks=looks, _cache={})
+
+    def fix(b: Board, who: list[Asset]) -> list[Move]:
+        return _ir_fixes(b, who, b.week_ev({x.player_id for x in b.active}), repl, w_ros, DROP_CANDS, DROP_WEIGHT, 1)
+
+    healthy = [a for a in board.on_ir if a.tag is not None and not a.out]
+    hurt = sorted((a for a in board.on_ir if a.out and not a.out_for_season), key=lambda a: a.expected_return or "9999")
+    if healthy and hurt:
+        board = _after(board, fix(board, healthy))
+    out: list[Move] = []
+    for a in hurt:
+        found = fix(cleared(board, a), [replace(a, tag="ACTIVE")])
+        out += found
+        board = _after(board, found)
+    return out
 
 
 _NO = Outlook(0, None, None, None, None)
@@ -691,11 +744,13 @@ class LiveBoard:
 
 
 def live_board(con, league, players: list, win, hist=None, model=None, table: StreakTable | None = None, pool_raw=None,
-               through_final: bool = False) -> LiveBoard:
+               through_final: bool = False, headlines=None, now: datetime | None = None) -> LiveBoard:
     """`players` (espn_api players: a roster, or every roster) and the free-agent pool on the engine's outlook for
     `win.target_period` (core.timing.decision_window) and the rest of the matchup: stats through
     `win.stats_final_through`, ESPN's live tags, the latest recorded return dates. `through_final` counts games up to
-    the league's last scoring period instead of the NBA season's end."""
+    the league's last scoring period instead of the NBA season's end. `headlines` (engine/news_tags.NewsTags) as of `now`
+    sets P(plays) for each day it says something about, and the return date of a player ESPN gives none for; ESPN's own
+    tag stays the one that decides IR eligibility."""
     from core.league_settings import current
     from core.schedule import remaining_matchup_periods
     from engine.history import History
@@ -725,6 +780,10 @@ def live_board(con, league, players: list, win, hist=None, model=None, table: St
                 rets[pid] = ret[:10]
             if o:
                 ofs.add(pid)
+    news = None
+    if headlines is not None:
+        when = now or datetime.now()
+        news, rets = {d: headlines.day_tags(d, when) for d in days}, {**headlines.returns(when), **rets}
 
     def form(pid):
         gs = view.games(pid, season)
@@ -760,7 +819,7 @@ def live_board(con, league, players: list, win, hist=None, model=None, table: St
 
     def refill(m) -> Board:
         return fill_board(hist, view, m, table, season, day, days, s.starter_slots, roster, pool, s.active_cap, s.ir_slots,
-                          tags, rets, teams, tag_date, cleared, {d: p for p, d in pday.items()}, until)
+                          tags, rets, teams, tag_date, cleared, {d: p for p, d in pday.items()}, until, news=news)
 
     board = refill(model)
     unver = []
@@ -773,13 +832,14 @@ def live_board(con, league, players: list, win, hist=None, model=None, table: St
 
 
 def plan_live(con, league, team, win, now: datetime, hist=None, model=None, table: StreakTable | None = None,
-              pool_raw=None) -> MovesPlan:
+              pool_raw=None, headlines=None, only: set[int] | None = None) -> MovesPlan:
     """Add/drop and IR moves for `win.target_period` (core.timing.decision_window) over the rest of the matchup, from
     the store's history (stats through `win.stats_final_through`), ESPN's live roster, free-agent pool, standings
-    and acquisitions, and the latest recorded return dates. Nothing is written to ESPN."""
+    and acquisitions, the latest recorded return dates, and the news (`headlines`, see `live_board`). `only`: judge
+    just these free agents (player ids). Nothing is written to ESPN."""
     from core.league_settings import current
     s = current()
-    lb = live_board(con, league, list(team.roster), win, hist, model, table, pool_raw)
+    lb = live_board(con, league, list(team.roster), win, hist, model, table, pool_raw, headlines=headlines, now=now)
     pts = {}
     for t in league.teams:
         pts[t.team_id] = t.wins + 0.5 * getattr(t, "ties", 0)
@@ -789,5 +849,5 @@ def plan_live(con, league, team, win, now: datetime, hist=None, model=None, tabl
     weeks_left = max(0, s.regular_matchups - played) if s.regular_matchups else None
     w, label = ros_weight(pts, team.team_id, s.playoff_teams, per_week, weeks_left, s.before_deadline(now))
     acq = acquisitions(league, team)
-    return MovesPlan(win.target_period, lb.day, lb.days, lb.through, win.closes_at, lb.board, evaluate(lb.board, w), w, label,
+    return MovesPlan(win.target_period, lb.day, lb.days, lb.through, win.closes_at, lb.board, evaluate(lb.board, w, only=only), w, label,
                      acq, lb.waiver_clears, lb.unverified)

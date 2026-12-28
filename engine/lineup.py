@@ -269,10 +269,10 @@ def final_day(period_day: dict[int, str], final_through: int, day: str) -> str:
 
 
 def plan_live(con, league, team, win, now: datetime, hist: History | None = None, model: Model | None = None,
-              table: StreakTable | None = None, floor_w: float = FLOOR_W) -> LineupPlan:
+              table: StreakTable | None = None, floor_w: float = FLOOR_W, news: dict[int, str] | None = None) -> LineupPlan:
     """The engine's lineup for `win.target_period` (core.timing.decision_window), from the store's history (stats
     through `win.stats_final_through`), ESPN's live roster (slots, eligibility, tags) and the latest recorded
-    return dates. Nothing is written to ESPN."""
+    return dates. `news` = the reported statuses for that day's games (see `day_outlook`). Nothing is written to ESPN."""
     from core.league_settings import current
     from core.schedule import game_start
     from engine.projection import Projection
@@ -302,7 +302,7 @@ def plan_live(con, league, team, win, now: datetime, hist: History | None = None
     tag_date = con.execute("SELECT date FROM periods WHERE season = ? AND period = ?", (season, today)).fetchone()
     outlooks = day_outlook(hist, view, model, table, [p.playerId for p in active], season, day, win.target_period,
                            tags, returns, {k: v for k, v in teams.items() if v}, tag_date[0] if tag_date else day,
-                           cleared)
+                           cleared, news=news)
     slots = list(current().starter_slots)
     starting = set(slots)
     tips = {p.playerId: game_start(p, win.target_period) for p in active}

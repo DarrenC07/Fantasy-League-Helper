@@ -18,6 +18,7 @@ The first poll ever (no seen file) only records ids, so old moves don't flood Di
 Polling hours, the interval and the back-off on ESPN errors live here; scripts/alerts.py runs it.
 """
 import json
+import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -34,6 +35,7 @@ POLL_SECONDS = 300                   # every ~5 minutes...
 ACTIVE_FROM, ACTIVE_UNTIL = time(7, 0), time(1, 0)   # ...from 7 AM to 1 AM in the league's time zone
 MIN_GAP_SECONDS = 60                 # guard against double-scheduled runs (keep below the task interval)
 BACKOFF_CAP = 3600                   # longest wait after repeated ESPN errors
+ENGINE_NEEDS_S = 180                 # an engine valuation or a new lineup takes seconds; a slow ESPN, a minute or two
 WARN_AFTER = 2                       # consecutive failures before the one Discord warning
 
 ACT_NOW, CLAIM_EARLY = "ACT NOW", "CLAIM EARLY"
@@ -141,6 +143,7 @@ class DropAlert:
     verdict: str = "watch"            # ACT NOW | CLAIM EARLY | BLOCKED | NO ACQUISITIONS | watch | gone
     proposal: object = None
     note: str = ""
+    value: str = ""                   # what he'd do for us, in words (engine/alerts.py; else built from `move`)
 
 
 def verdict(status: str, beats: bool, blocked: bool, acq_left: int) -> str:
@@ -189,7 +192,9 @@ def drop_text(a: DropAlert) -> str:
         rank = f"; we're #{a.waiver_rank} of {a.teams} in waiver order (1 = first claim)" if a.waiver_rank else ""
         line += f" ({when}{rank})"
     m = a.move
-    if m is not None:
+    if a.value:
+        line += f". {a.value}"
+    elif m is not None:
         line += (f". Value over replacement {m.vor_add:.0f} ROS FP; our cheapest drop {m.drop.name} costs "
                  f"{m.drop_cost:.0f}. This week {m.week_gain:+.1f} FP, ROS {m.ros_delta:+.0f}")
     if a.verdict == "BLOCKED":
@@ -371,8 +376,9 @@ def drop_checks(L: "_Live", add_id: int | None, drop_id: int | None) -> list[str
     return out or ["No game log/news returned. Run scripts/player_check.py before acting."]
 
 
-def assess_trades(league, me, year: int, now: datetime, trades, cache_dir: Path) -> list[str]:
-    """Watcher flags (valued by the trade analyst) + top-5 race effect for new trades."""
+def assess_trades(league, me, year: int, now: datetime, trades, cache_dir: Path, assess=None) -> list[str]:
+    """Watcher flags + top-5 race effect for new trades. `assess(trade)` -> both sides' value (engine/alerts.Live.assess);
+    None: the older trade analyst."""
     from agents.league_watcher import (fetch_transactions, group_trades, matchup_start, player_values,
                                        standings_table, trade_flags, unrostered_values, week_projection,
                                        weekly_scores)
@@ -391,12 +397,14 @@ def assess_trades(league, me, year: int, now: datetime, trades, cache_dir: Path)
     values = player_values(league, year, week.periods, league.scoringPeriodId)
     values |= unrostered_values(league, year, week.periods,
                                 {p for tr in trades for _, _, p in tr.moves} - set(values))
-    ctx = league_contexts(league, year, win, now)[0]
+    if assess is None:
+        ctx = league_contexts(league, year, win, now)[0]
+        assess = lambda tr: assess_completed(ctx, tr)       # noqa: E731
     by_name = {t.team_name: t for t in league.teams}
     msgs = []
     for tr in trades:
         fl = trade_flags(tr, values, all_trades, txs, ranks, week, by_name, matchup_start(league),
-                         assess_completed(ctx, tr))
+                         assess(tr))
         lines = [f"**Trade**: {tr.describe()}"]
         lines += [f"!! {f}" for f in fl] or ["Watcher: nothing flagged."]
         lines += top5_lines(before and before["totals"], after, me.team_name, tr.teams)
@@ -425,10 +433,27 @@ def poll_news(league, me, now: datetime, cache_dir: Path = CACHE) -> tuple[str |
     return msg, reason
 
 
+def _by_engine(new, old, engine):
+    """`new()` when the engine is on, else (or when it fails, and then saying so) `old()`: a DropAlert or a list of
+    messages."""
+    if engine is None:
+        return old()
+    try:
+        return new()
+    except Exception as e:  # noqa: BLE001 - the alert must still go out
+        traceback.print_exc()
+        out, said = old(), f"The new engine failed ({type(e).__name__}): this is the older valuation"
+        if isinstance(out, DropAlert):
+            out.note = f"{out.note}. {said}" if out.note else said
+            return out
+        return [f"{m}\n{said}." for m in out]
+
+
 def poll(league, me, year: int, now: datetime, cache_dir: Path = CACHE, reports_dir: Path | None = None,
-         refresh=None, news: bool = True) -> PollResult:
+         refresh=None, news: bool = True, time_left=None) -> PollResult:
     """One poll. `refresh()` returns a fresh (league, me) when there is something new to assess
-    (espn-api loads rosters once at League creation, so a long-running loop needs it)."""
+    (espn-api loads rosters once at League creation, so a long-running loop needs it). `time_left()` = seconds the
+    scheduled task still has: the engine isn't started with less than ENGINE_NEEDS_S."""
     from agents.league_watcher import fetch_transactions, group_trades
 
     seen = load_seen(cache_dir)
@@ -441,6 +466,21 @@ def poll(league, me, year: int, now: datetime, cache_dir: Path = CACHE, reports_
         res.new = len(new)
     new = [t for t in new if me.team_id not in (t.team_id, t.to_id)]   # our own moves: action tracking
     live = _Live(league, me, year, now)
+    enough = time_left is None or time_left() >= ENGINE_NEEDS_S
+    if current().engine_posts and enough:
+        try:
+            from engine import starters
+            hurt = starters.check(league, me, now, cache_dir, refresh)
+            if hurt is not None:
+                res.messages.append(hurt.text)
+                res.proposals += hurt.proposals
+        except Exception as e:  # noqa: BLE001 - the league's moves must still go out
+            print(f"{now:%H:%M} starter check failed ({type(e).__name__})")
+            traceback.print_exc()
+    engine = None
+    if new and current().engine_posts and enough:
+        from engine.alerts import Live
+        engine = Live(league, me, now)
     from agents.league_watcher import verb
     plain = []
     for t in new:
@@ -448,7 +488,7 @@ def poll(league, me, year: int, now: datetime, cache_dir: Path = CACHE, reports_
             plain.append(f"{t.team} {verb(t)} {t.player} ({t.when:%a %H:%M})")
         elif t.action == "DROPPED":
             try:
-                a = assess_drop(live, t)
+                a = _by_engine(lambda: engine.drop(t), lambda: assess_drop(live, t), engine)
             except Exception as e:  # noqa: BLE001 - one bad item must not stall the feed
                 plain.append(f"{t.team} dropped {t.player} ({t.when:%a %H:%M}); couldn't assess ({type(e).__name__})")
                 continue
@@ -458,7 +498,8 @@ def poll(league, me, year: int, now: datetime, cache_dir: Path = CACHE, reports_
     trades = group_trades([t for t in new if t.action == "TRADED"])
     if trades:
         try:
-            res.messages += assess_trades(league, me, year, now, trades, cache_dir)
+            args = (league, me, year, now, trades, cache_dir)
+            res.messages += _by_engine(lambda: assess_trades(*args, assess=engine.assess), lambda: assess_trades(*args), engine)
         except Exception as e:  # noqa: BLE001
             res.messages += [f"**Trade**: {tr.describe()} (couldn't assess: {type(e).__name__})" for tr in trades]
     if plain:

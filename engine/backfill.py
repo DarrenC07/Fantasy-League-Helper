@@ -231,13 +231,17 @@ def sync_standings(con, league, snap_id: int) -> int:
     return n
 
 
-def sync_espn_news(con, league, players: list[tuple[int, str]], now: datetime, pause: float = 0.0) -> tuple[int, int]:
-    """ESPN news + the prop lines it ships with, one request per player. Returns (news rows, prop rows)."""
+def sync_espn_news(con, league, players: list[tuple[int, str]], now: datetime, pause: float = 0.0,
+                   failed: list | None = None) -> tuple[int, int]:
+    """ESPN news + the prop lines it ships with, one request per player. Returns (news rows, prop rows); the players
+    whose request failed are added to `failed`."""
     nn = npp = 0
     for i, (pid, name) in enumerate(players):
         try:
             payload = league.espn_request.get_player_news(pid)
         except Exception:  # noqa: BLE001 - one player's news failing is not worth a failed run
+            if failed is not None:
+                failed.append(pid)
             continue
         nn += store.insert_ignore(con, "news", ep.espn_news_rows(payload, pid, name, now))
         npp += store.insert_ignore(con, "player_props", ep.prop_rows(payload, pid, now))

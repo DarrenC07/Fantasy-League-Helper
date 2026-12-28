@@ -323,6 +323,26 @@ def evaluate(m: Market, me: int, them: int, give: list[int], get: list[int]) -> 
     return TradeEval(a, b, fair, verdict, acceptance(m, them, inn, out))
 
 
+def completed(m: Market, names: dict[int, str], trade) -> dict | None:
+    """Each side of a trade already made (agents/league_watcher.Trade; the rosters are the ones after it), as the watcher's
+    flags read it: {team name: agents/trade_analyst.Side}. None when a traded player is on no roster anymore."""
+    from agents.trade_analyst import Side as Seen
+    ids = {n.strip(): t for t, n in names.items()}
+    by_name = {a.name: a for r in m.teams.values() for a in r}
+    if any(p not in by_name for _, _, p in trade.moves) or any(t.strip() not in ids for t in trade.teams):
+        return None
+    out = {}
+    for t in trade.teams:
+        roster = m.teams[ids[t.strip()]]
+        got, sent = ([by_name[p] for p in ps] for ps in (trade.received(t), trade.sent.get(t, [])))
+        came = frozenset(a.player_id for a in got)
+        (w0, r0), *_ = m.worth([a for a in roster if a.player_id not in came] + [_reslot(a, "BE") for a in sent])
+        (w1, r1), *_ = m.worth(roster, came)
+        out[t] = Seen(t, [a.name for a in sent], [a.name for a in got], sum(map(m.vor, sent)), sum(map(m.vor, got)),
+                      w1 + r1 - w0 - r0, w1 - w0)
+    return out
+
+
 # ---------------- suggestions ----------------
 
 def suggestable(m: Market, a: Asset) -> bool:
@@ -471,7 +491,7 @@ class TradePlan:
 
     def checks(self, ev: TradeEval) -> list[str]:
         out = [self._form_line(a, tag) for xs, tag in ((ev.me.gives, "Out"), (ev.me.gets, "In")) for a in xs]
-        out += [f"[News] {self.news[a.player_id]}" for a in ev.me.gives + ev.me.gets if a.player_id in self.news]
+        out += [f"[News] {a.name}: {self.news[a.player_id]}" for a in ev.me.gives + ev.me.gets if a.player_id in self.news]
         who = {a.name for a in ev.me.gives + ev.me.gets}
         unver = [n for n in self.unverified if n in who]
         return out + ([f"P(plays) from unverified tag priors: {', '.join(unver)}"] if unver else [])
@@ -506,9 +526,10 @@ def trade_terms(s) -> str:
 
 
 def plan_live(con, league, team, win, now: datetime, hist=None, model=None, table=None, pool_raw=None,
-              suggestions: bool = True) -> TradePlan:
+              suggestions: bool = True, headlines=None) -> TradePlan:
     """The market for `win.target_period` (core.timing.decision_window) from ESPN's live rosters and free agents and
-    the store's history, and our suggestions in it. Nothing is written to ESPN."""
+    the store's history (and the news: `headlines`, see engine/moves.live_board), and our suggestions in it. Nothing is
+    written to ESPN."""
     from core.league_settings import current
     from engine.backtest import SeasonAverage
     from engine.moves import live_board
@@ -520,7 +541,7 @@ def plan_live(con, league, team, win, now: datetime, hist=None, model=None, tabl
                          {}, trade_terms(s), [f"The trade deadline ({s.trade_deadline:%b %d %Y %H:%M}) has passed."])
     rostered = [(p, t.team_id) for t in league.teams for p in t.roster]
     lb = live_board(con, league, [p for p, _ in rostered], win, hist=hist, model=model, table=table, pool_raw=pool_raw,
-                    through_final=True)
+                    through_final=True, headlines=headlines, now=now)
     form = lb.refill(SeasonAverage())
     by_id = {a.player_id: a for a in lb.board.roster}
     teams: dict[int, list[Asset]] = {}

@@ -111,6 +111,29 @@ def test_load_local(tmp_path):
     assert (s.top_n_bonus, s.tz_label) == (3, "CT")
 
 
+def test_post_switches_are_off_until_league_toml_says_so(tmp_path):
+    names = ("engine_posts", "official_report", "absence_curve")
+    off = ls.from_payload(POINTS_LEAGUE)
+    assert [getattr(off, n) for n in names] == [False] * 3 == [getattr(ls.DEFAULT, n) for n in names]
+    f = tmp_path / "league.toml"
+    f.write_text("engine_posts = true\nofficial_report = false\nabsence_curve = true\n", encoding="utf-8")
+    on = ls.from_payload(POINTS_LEAGUE, local=ls.load_local(f))
+    assert [getattr(on, n) for n in names] == [True, False, True]
+
+
+@pytest.mark.parametrize("text", ['"false"', '"true"', "1"])
+def test_a_switch_is_only_on_for_a_real_true(tmp_path, text):
+    f = tmp_path / "league.toml"
+    f.write_text(f"engine_posts = {text}\n", encoding="utf-8")
+    assert ls.from_payload(POINTS_LEAGUE, local=ls.load_local(f)).engine_posts is False
+
+
+def test_the_example_file_lists_every_switch_off():
+    example = ls.load_local(ls.ROOT / "league.example.toml")
+    assert {n: example.get(n) for n in ("engine_posts", "official_report", "absence_curve")} == {
+        "engine_posts": False, "official_report": False, "absence_curve": False}
+
+
 LOGIN = "{ABCDEF01-2345-6789-ABCD-EF0123456789}"
 
 

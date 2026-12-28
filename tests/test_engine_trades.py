@@ -183,6 +183,14 @@ def test_proposal_contract_and_deadline():
     assert td.closed(datetime(2027, 3, 1), early) and not td.closed(NOW, early) and not td.closed(NOW, None)
 
 
+def test_news_lines_name_the_player_the_headline_leaves_out():
+    m = market([p(1), p(2)], [p(11), p(12)], [fa(9)], {1: 30, 2: 20, 11: 30, 12: 20, 9: 5})
+    ev = td.evaluate(m, 1, 2, [1], [11])
+    plan = td.TradePlan(70, "", "", None, None, 1, {2: "Team B"}, m, [ev], [], {11: "2026-12-13 Won't return Sunday (ESPN)"}, "")
+    (line,) = [c for c in plan.checks(ev) if c.startswith("[News]")]
+    assert line == f"[News] {m.asset(11).name}: 2026-12-13 Won't return Sunday (ESPN)"
+
+
 def test_a_hole_a_free_agent_fills_is_not_a_trade_gain():
     # They have no centre. Getting ours looks like +20 a day, but a free centre (12) is there for their worst guard.
     ours = [p(1, C, fpg=20), p(2, G, fpg=30), p(3, G, fpg=29)]
@@ -258,3 +266,16 @@ def test_fair_means_even_on_projection_and_on_actual_form():
     assert not ours_up.fair and "in our favour on actual season form" in ours_up.verdict
     theirs_up = td.evaluate(market(ours, theirs, [fa(90)], fp, form={11: 30}), US, THEM, [1], [11])
     assert not theirs_up.fair and "against us on actual season form" in theirs_up.verdict
+
+
+def test_a_completed_trade_is_valued_from_the_rosters_before_it():
+    from agents.league_watcher import Trade
+    # 1 (30) went to THEM for 11 (12): both are already on their new rosters.
+    m = market([p(11), p(2)], [p(1), p(12)], [fa(9)], {1: 30, 2: 20, 11: 12, 12: 8, 9: 5}, cap=2)
+    tr = Trade(NOW, [("Us", "Them", "Player 1"), ("Them", "Us", "Player 11")])
+    sides = td.completed(m, {US: "Us", THEM: "Them "}, tr)
+    assert (sides["Us"].vor_gives, sides["Us"].vor_gets) == ((30 - 5) * N, (12 - 5) * N)
+    assert sides["Us"].ros_gain == pytest.approx((12 - 30) * N) and sides["Them"].ros_gain == pytest.approx((30 - 12) * N)
+    assert sides["Us"].week_gain == pytest.approx((12 - 30) * len(WEEK))
+    gone = Trade(NOW, [("Us", "Them", "Player 77"), ("Them", "Us", "Player 11")])
+    assert td.completed(m, {US: "Us", THEM: "Them"}, gone) is None      # dropped since: no value for him

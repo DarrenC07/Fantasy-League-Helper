@@ -1,6 +1,10 @@
 """Orchestrator: runs the agents in order, writes the dated report, records decisions.
 
-Order: web news refresh (RotoWire + NBC, agents/web_news.py) -> timing -> projection adjustments (availability,
+Two engines behind one switch (league.toml `engine_posts`): on, every full run is engine/report.py and its text is
+engine/posts.py, and a run that fails falls back to the older agents and says so in the post; off, the older agents below
+run alone. `run_daily`, `post_text`, `post_signature` and `write_report` are the same calls for both.
+
+The older agents (`run_agents`), in order: web news refresh (RotoWire + NBC, agents/web_news.py) -> timing -> projection adjustments (availability,
 role, rest: agents/adjustments.py, every ROS number below uses them) -> lineup -> scout (with game-log
 + news checks) -> IR options -> week projection -> news digest (ours / opponent / top FAs, team changes)
 -> trade valuation contexts -> league watcher (report lines only, no proposals; trades valued by the
@@ -14,6 +18,7 @@ Files (all under reports/, gitignored):
 Read-only toward ESPN.
 """
 import json
+import traceback
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +28,7 @@ from core.league_settings import current, tz_label
 from core.proposal import Proposal
 
 REPORTS = ROOT / "reports"
+CACHE = ROOT / "cache"
 LOOKBACK_REPORTS = 7  # decide.py searches proposal files from this many most recent days
 
 
@@ -41,9 +47,32 @@ class DailyReport:
     adjust: object = None
     proposals: list[Proposal] = field(default_factory=list)
     tracking: object = None          # agents/action_tracker.TrackReport from just before this run
+    engine_error: str | None = None  # the rebuilt engine was asked first and failed with this
 
 
-def run_daily(league, me, year: int, now: datetime | None = None) -> DailyReport:
+def run_daily(league, me, year: int, now: datetime | None = None):
+    """One full run -> engine.report.EngineReport or DailyReport (see the module's text)."""
+    now = now or datetime.now()
+    if not current().engine_posts:
+        return run_agents(league, me, year, now)
+    from engine import report
+    try:
+        return report.run(league, me, year, now)
+    except Exception as e:  # noqa: BLE001 - the older post must still go out
+        traceback.print_exc()
+        r = run_agents(league, me, year, now)
+        r.engine_error = type(e).__name__
+        return r
+
+
+def is_engine(r) -> bool:
+    if not current().engine_posts:
+        return False
+    from engine import posts
+    return posts.is_engine(r)
+
+
+def run_agents(league, me, year: int, now: datetime | None = None) -> DailyReport:
     from agents.ir_options import run_ir
     from agents.league_watcher import run_watch, week_projection
     from agents.lineup_optimizer import plan_lineup
@@ -102,8 +131,8 @@ def drop_expired(proposals: list[Proposal], now: datetime) -> tuple[list[Proposa
 
 
 def run_tracked(league, me, year: int, now: datetime, reports_dir: Path | None = None, cache_dir: Path | None = None,
-                write: bool = True) -> DailyReport:
-    """A full run: action tracking first (our ESPN moves vs the open proposals), then every agent; this run is
+                write: bool = True):
+    """A full run: action tracking first (our ESPN moves vs the open proposals), then `run_daily`; this run is
     the recompute after any match. Every scheduled run uses it (morning report, post-final, pre-lock re-checks),
     so a move made before a re-check is logged and its proposal closed. `write=False` = dry run: nothing goes to
     decisions.jsonl or the tracking state (the caller writes the report wherever it likes)."""
@@ -144,7 +173,10 @@ def proposal_md(p: Proposal) -> list[str]:
     return out
 
 
-def render_markdown(r: DailyReport) -> str:
+def render_markdown(r) -> str:
+    if is_engine(r):
+        from engine import posts
+        return posts.render_markdown(r)
     from agents.formatting import (TABLE_NOTE, league_lines, lineup_lines, recommendation,
                                    scout_summary_lines, scout_table, top_streams_lines, trade_lines,
                                    week_lines)
@@ -240,12 +272,29 @@ def adjust_focus(r: DailyReport) -> dict[str, str]:
     return out
 
 
+def post_text(r, head: str = "") -> str:
+    """The Discord text of a full run, `head` first (engine posts keep the whole inside Discord's limit)."""
+    if is_engine(r):
+        from engine import posts
+        return posts.post_text(r, head)
+    return f"{head}\n{summary_text(r)}" if head else summary_text(r)
+
+
+def rerun_text(tracked: str, r) -> str:
+    """The alert poll's post after a move of ours: what was tracked, then the new run."""
+    if is_engine(r):                 # its post lists the tracked moves itself
+        return post_text(r, "**Re-run after your move**")
+    return post_text(r, f"{tracked}\n\nRe-run after your move (new proposals):")
+
+
 def summary_text(r: DailyReport) -> str:
-    """Short Discord summary: window, counts, proposal one-liners with ids."""
-    from agents.formatting import top_streams_lines
+    """The older agents' Discord summary: window, counts, proposal one-liners with ids."""
+    from agents.formatting import matchup_line, top_streams_lines
 
     w = r.win
     out = [f"**{r.team_name}**: {r.now:%a %b %d %H:%M} {tz_label()}", w.describe(r.now)]
+    if r.engine_error:
+        out.insert(0, f"!! The new engine failed ({r.engine_error}). This is the older report.")
     if r.tracking is not None and r.tracking.entries:
         from agents.formatting import tracking_lines
         out += ["Tracked:"] + [f"- {x}" for x in tracking_lines(r.tracking, short=True)]
@@ -284,9 +333,7 @@ def summary_text(r: DailyReport) -> str:
         out += ["Top streams:"] + [f"- {x}" for x in st]
     wk = r.week
     if wk.opp:
-        race = (f"; top-{current().top_n_bonus} race #{wk.my_rank} ({wk.cutoff_gap:+.0f})"
-                if wk.cutoff_gap is not None else "")
-        out.append(f"Matchup vs {wk.opp.team_name}: {wk.total(wk.me):.0f}-{wk.total(wk.opp):.0f}{race}.")
+        out.append(matchup_line(wk))
     if r.news is not None:
         from agents.news_digest import summary_line
         nl = summary_line(r.news)
@@ -300,10 +347,32 @@ def summary_text(r: DailyReport) -> str:
     return "\n".join(out)
 
 
-def post_signature(r: DailyReport) -> list[str]:
+def mark_posted(r, now: datetime, cache_dir: Path | None = None) -> None:
+    """After a post: its signature for the next re-check, and (engine) the statuses it told for the starter alerts."""
+    from core.run_schedule import RunState
+    cache_dir = cache_dir or CACHE
+    st = RunState.load(cache_dir)
+    st.last_posted = post_signature(r)
+    st.save(now, cache_dir)
+    if is_engine(r):
+        from engine import starters
+        starters.remember(r, cache_dir)
+
+
+def nothing_new(r, last: list[str]) -> bool:
+    """Is a pre-lock re-check the same as the last post (`last` = its signature)? With the engine, moves tracked in that
+    post count as said."""
+    sig = post_signature(r)
+    return sig == ([x for x in last if not x.startswith("tracked:")] if is_engine(r) else last)
+
+
+def post_signature(r) -> list[str]:
     """What makes a run worth a Discord post: its proposal ids, the loud warnings (IR lock) and tracked moves.
     A pre-lock re-check whose signature equals the last post's is logged, not posted (the handoff notes asked
     for less noise: up to four re-checks an evening). Numbers moving inside the same proposals don't count."""
+    if is_engine(r):
+        from engine import posts
+        return posts.signature(r)
     sig = sorted(p.id for p in r.proposals)
     if r.ir:
         sig += sorted(w for w in r.ir.warnings if w.startswith("!!"))
@@ -314,13 +383,16 @@ def post_signature(r: DailyReport) -> list[str]:
 
 # ---------------- files ----------------
 
-def write_report(r: DailyReport, reports_dir: Path = REPORTS) -> Path:
+def write_report(r, reports_dir: Path = REPORTS) -> Path:
     reports_dir.mkdir(parents=True, exist_ok=True)
     md = reports_dir / f"{r.now:%Y-%m-%d}.md"
     md.write_text(render_markdown(r), encoding="utf-8")
     side = reports_dir / f"{r.now:%Y-%m-%d}.proposals.json"
-    side.write_text(json.dumps({"generated": r.now.isoformat(), "proposals": [p.to_dict() for p in r.proposals]},
-                               indent=2, default=str), encoding="utf-8")
+    props = [p.to_dict() for p in r.proposals]
+    if is_engine(r) and side.exists():
+        from engine import posts
+        props += posts.still_stands(r, json.loads(side.read_text(encoding="utf-8")).get("proposals", []))
+    side.write_text(json.dumps({"generated": r.now.isoformat(), "proposals": props}, indent=2, default=str), encoding="utf-8")
     return md
 
 

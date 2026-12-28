@@ -113,6 +113,14 @@ def week_lines(wp, tablefmt="simple") -> list[str]:
     return out
 
 
+def matchup_line(wk) -> str | None:
+    """The posts' matchup score and top-N race, one line (None without an opponent)."""
+    if not wk.opp:
+        return None
+    race = f"; top-{current().top_n_bonus} race #{wk.my_rank} ({wk.cutoff_gap:+.0f})" if wk.cutoff_gap is not None else ""
+    return f"Matchup vs {wk.opp.team_name}: {wk.total(wk.me):.0f}-{wk.total(wk.opp):.0f}{race}."
+
+
 BELOW_BAR = "below the bar, informational"
 
 

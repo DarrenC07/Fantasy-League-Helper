@@ -8,3 +8,12 @@ weekly_top_n_bonus = 0
 
 # Time zone for times shown in reports and messages, and for the live alerts' polling hours.
 timezone = "US/Eastern"
+
+# The rebuilt engine (engine/) behind the reports and Discord posts. All off = the posts of the older agents.
+# engine_posts: the daily report, the game-night runs and the alerts come from the engine.
+engine_posts = false
+# official_report: lineups and alerts also read the NBA's official injury report (one small download per 15 minutes on
+# game days; for private use, see the NBA.com terms of use). Add/drops, IR moves and trades read the news only.
+official_report = false
+# absence_curve: a player who is out comes back gradually in the days ahead, as measured over past seasons.
+absence_curve = false
