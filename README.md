@@ -182,11 +182,12 @@ I built this with Claude Code as an AI pair programmer. I set the requirements a
       daily lineup optimizer on the engine's outlook, replayed on every past team-day vs actual and hindsight lineups
 - [x] Engine rebuild, phase E: add/drop and IR moves on the outlook (lineup-aware week gain, value over
       replacement, drops at full weight, IR before any drop, protected players), replayed week by week vs actual moves
-- [ ] Engine rebuild, phase F: trades on the outlook (both sides valued the same way, fairness on projection and actual
-      form, an acceptance check on what the other manager sees), replayed on past weeks: built and validated, final
-      holdout check pending
-- [ ] Engine rebuild, challengers: injury tags rebuilt from timestamped news headlines, and projected minutes from who is
-      out (on validation the tags improve lineups and moves, the minutes only the projection; holdout pending)
+- [x] Engine rebuild, phase F: trades on the outlook (both sides valued the same way, fairness on projection and actual
+      form, an acceptance check on what the other manager sees), replayed on past weeks: the values beat season
+      averages, a gain from trading is not shown
+- [x] Engine rebuild, challengers: injury tags rebuilt from timestamped news headlines (adopted: better lineups and moves
+      on the locked holdout), and projected minutes from who is out (not adopted: too much bias)
+- [ ] Engine rebuild, injury data: the NBA's official injury report, P(plays) refit from recorded tags, realistic returns
 - [ ] Engine rebuild: cutover from the agents
 
 ## License

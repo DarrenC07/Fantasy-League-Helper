@@ -385,7 +385,9 @@ coverage. Every hypothesis tried, kept or not, is in the scoreboard's experiment
   over-projected by 0.6 FP/game: the gains are modest and need watching as weeks accumulate. On the next holdout
   (one of those weeks plus a new one, about 1,850 games) next-day per-game error did beat the season average (9.36
   vs 9.46, interval excludes 0), as did weekly error and ranking; coverage 81%. Bias was again -0.6 FP/game, mostly
-  from the shared week (-1.1 vs -0.3 in the new one). Week ahead, only the ranking gain was beyond noise.
+  from the shared week (-1.1 vs -0.3 in the new one). Week ahead, only the ranking gain was beyond noise. The latest
+  holdout (about 2,280 games) beat the season average for the next day (9.43 vs 9.57) and, for the first time, for days
+  ahead (9.52 vs 9.64), both beyond noise, with bias -0.35 and -0.02; starters are still over-projected by 1.2 FP/game.
 - **Harness addition**: warm-up weeks (walked, not scored), so a short run such as the holdout starts with the
   learned range it would have live.
 
@@ -424,7 +426,9 @@ into a daily lineup. Expected FP for a slot = P(plays) x projected FP if he play
   what the recorded pre-lock tags and a re-check before later tips are for. P(plays), the floor term and the
   projection (vs the season average) were each within noise of the alternatives on this sample (62 contested
   team-days). The next holdout (120 team-days, 29 contested) gave +3.6 FP per team-day, interval -0.6 to +7.5: the
-  same direction a third time, still not beyond noise on two weeks alone.
+  same direction a third time, still not beyond noise on two weeks alone. The latest one (130 team-days, 37 contested) gave
+  +5.1 (+0.8 to +9.4), the first beyond noise, and with recorded tags in it P(plays) now earns its place: without it the
+  lineups lose 3.3 FP per team-day (1.1 to 5.3).
 
 ## Engine rebuild: add/drop and IR
 
@@ -471,7 +475,8 @@ replays them on past weeks.
 - **Holdout** (20 team-weeks, ROS window cut to 7 days or less): the engine's moves gained +93 FP per team-week over
   holding (interval +60 to +130). That run predates the roster-cap fix; both of its paths
   carried the same extra players, so it still says the moves beat holding, but its comparison with the managers' moves
-  is void.
+  is void. The next one, on the corrected replay (14 team-weeks without a trade): +82 over holding (+44 to +120) and +16
+  over the managers (-14 to +53), the same margin as on validation and still within noise.
 - **Forced drops live.** When a healthy player on IR needs a spot on a full roster, the engine proposes the activation
   together with the drop that costs least. Two players in that position get two different drops, and when every
   candidate is protected it still names one and says a 2-for-1 trade first would be better. An injured free agent
@@ -512,8 +517,11 @@ suggestions on past weeks. It never sends an offer.
   same windows the projection's totals were closer than the season average's (7.29 vs 7.75 FP per team game, interval
   of the difference excludes 0) and ordered 75% of player pairs correctly vs 73%.
 - **Limits.** Nobody refuses a trade in a replay, consecutive weeks' windows overlap, and the league's own trades are too few
-  to learn from (six in those weeks; the four the stored lineups could judge all broke the fairness rule). The locked
-  holdout for trades hasn't been opened yet.
+  to learn from (six in those weeks; the four the stored lineups could judge all broke the fairness rule).
+- **Holdout** (20 team-weeks, trades followed 6 or 13 days): 52 suggestions gained our side +0.6 per 7 days (-21 to +23)
+  against +12 predicted, not separable from random fair trades. The values hold up again (9.52 vs 9.93 FP per team game,
+  69% of pairs vs 67%). So the trade engine is a fairness check and a source of ideas; it has not shown that trading on its
+  suggestions gains points.
 
 ## Engine rebuild: injury tags from news
 
@@ -527,13 +535,15 @@ Friday's game"), so `engine/news_tags.py` rebuilds the tag as it stood at any mo
 - **Timelines**: "will miss four to six weeks" counts as out to the far end (6 of 330 such games were played). After a game he
   is ruled out of with nothing else said, the streak table is read one game further on.
 - **Use**: P(plays) for the day, and which teammates sit tonight or are back. `Policy(news=True)` in the lineup replay,
-  `MovePolicy(news=True)` in the move replay. Opt-in: the live plans don't read it until the holdout has judged it.
+  `MovePolicy(news=True)` in the move replay. Still opt-in: the live plans start reading it at the cutover.
 - **Lineups**: +0.83 FP per team-day over the engine without news (interval +0.34 to +1.37), half of what knowing exactly
   who plays would give. Deciding again before every later tip added nothing measurable.
 - **Add/drop**: +66 FP per team-week over the same engine without news (+30 to +100; +35 [+7, +64] without its best week).
   Most of it is the out status and the IR moves it allows (+56 with that alone), which the live engine already gets from
   ESPN: the earlier replays were blind to injuries and undersold it. Against the managers' own moves the engine goes from
   +15 (-27 to +62) to +81 (+31 to +137), and on teams that make moves from -28 to +26 (-5 to +63).
+- **Holdout**, by rules written before opening it (adopt if both point estimates are positive): lineups +2.2 FP per team-day
+  (+0.9 to +3.6), add/drop +17 FP per team-week (-12 to +49, most of it one team-week). Adopted.
 - Two replay flaws were fixed on the way: a player the engine put on IR was brought back by the manager's own slot the next
   day, and mirrored IR moves could exceed the IR slots.
 
@@ -551,6 +561,8 @@ running ones are. Weights are least squares on past seasons (`scripts/fit_minute
 - Week ahead: per-game error is the same, weekly error (-0.3) and ranking (+0.2 to +0.5) are better.
 - It has not improved decisions: lineups -0.2 FP per team-day and moves -8 FP per team-week against the same policy on the
   engine's projection, both within noise.
+- **Holdout**: next-day MAE -0.04 (-0.10 to +0.04), but bias -0.55 against the engine's -0.35, past the limit set beforehand
+  (0.15 further from zero). Not adopted: the engine's own minutes stay.
 
 ## Design choices
 
@@ -573,5 +585,8 @@ running ones are. Weights are least squares on past seasons (`scripts/fit_minute
 
 ## What's next
 
-- **Engine rebuild, next steps**: open the locked holdout for the trade engine and the corrected move replay; refit the
-  P(plays) priors from recorded injury tags as days accumulate; then the cutover from the agents.
+- **Engine rebuild, next steps**: injury data, then the cutover from the agents. Five recorded days show two inputs are off:
+  day-to-day players played 43% of the time (55% of those averaging 15+ FP, 19% of the rest) against a prior of 60%, and
+  ESPN's expected return is the earliest date, not the likely one: 34% of players were back for the first game on or after
+  it, where P(plays) assumes 92%. Plan: read the NBA's official injury report, refit by status and player tier, and measure
+  how long absences run past the stated date.
