@@ -296,7 +296,7 @@ can drive the system. Two ways are provided:
 
 - **Windows Task Scheduler** (the original setup): a morning report task, the five-minute alert poll and
   the five-minute game-night due check. A sleeping PC skips night runs; an optional task wakes it once a
-  night for the post-final run.
+  night for the post-final run. A task can wake the PC only if Windows' power plan allows wake timers.
 - **`scripts/scheduler.py`**: one long-running process with the same three jobs and cadences, for a Linux
   VM, a container (`deploy/Dockerfile`, `deploy/docker-compose.yml`) or systemd
   (`deploy/fantasy-helper.service`). Each job runs in its own thread, one instance at a time, with a
@@ -304,7 +304,9 @@ can drive the system. Two ways are provided:
   six hours. Because the scripts use machine-local time and the league's time zone only for labels, the
   runner refuses to start when the host's zone differs from the league's.
 
-State a host must carry: `cache/` (seen ids, snapshots, run state), `reports/` (proposals and the decision
+A full engine run needs about 650 MB of memory at its peak and an alert poll can run beside it, so a host should have 2 GB.
+
+State a host must carry: `cache/` (the engine's store, seen ids, snapshots, run state), `reports/` (proposals and the decision
 log), `.env` and `league.toml`. None of them is in git or in the image; they are mounted.
 
 ## Engine rebuild: data foundation

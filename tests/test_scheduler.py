@@ -52,3 +52,14 @@ def test_tz_check(monkeypatch):
     assert scheduler.tz_mismatch(datetime(2026, 12, 15, 8, tzinfo=timezone.utc)) is None
     msg = scheduler.tz_mismatch(datetime(2026, 12, 15, 8, tzinfo=timezone(timedelta(hours=-5))))
     assert msg and "TZ=" in msg
+
+
+def test_the_image_has_every_package_the_jobs_import():
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    copied = set(re.findall(r"^COPY (\w+) \1$", (root / "deploy/Dockerfile").read_text(encoding="utf-8"), re.MULTILINE))
+    code = [f for d in ("core", "agents", "engine", "scripts") for f in (root / d).glob("*.py")]
+    used = {m for f in code for m in re.findall(r"^\s*(?:from|import) (core|agents|engine|scripts)\b", f.read_text(encoding="utf-8"),
+                                               re.MULTILINE)}
+    assert used | {"scripts"} <= copied

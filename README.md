@@ -198,7 +198,9 @@ I built this with Claude Code as an AI pair programmer. I set the requirements a
       absences measured past ESPN's return date; adoption to be decided on two reserved weeks
 - [x] Engine rebuild, phase G part 1: reports, re-checks and alerts on the engine behind switches, injury data read
       before each run, an alert when a starter is ruled out, the original agents as the fallback
-- [ ] Engine rebuild, phase G part 2: the last tools moved over, the original agents retired
+- [x] Engine rebuild, phase G part 1b: ESPN's two locks (roster moves at the day's first tip, lineup slots at each player's
+      own), matchup score, news digest and league section on the engine (behind a switch), command-line tools moved over
+- [ ] Engine rebuild, phase G part 2: injury report and absence curve judged on two reserved weeks, the original agents retired
 
 ## License
 
