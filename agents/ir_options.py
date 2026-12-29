@@ -195,6 +195,7 @@ def run_ir(league, team, year: int, win, now: datetime, scout=None, ir_slots: in
     from agents.waiver_scout import matchup_periods, roster_assets, stamp
     from core.models import PlayerView
     from core.proposal import Proposal
+    from core.timing import roster_deadline
 
     rep = IRReport()
     ir = [p for p in team.roster if p.lineupSlot == "IR"]
@@ -227,6 +228,8 @@ def run_ir(league, team, year: int, win, now: datetime, scout=None, ir_slots: in
         healthy = v.injury not in UNAVAILABLE
         ret_day, line = return_news(info[p.playerId], now) if p.playerId in info else (None, "no news fetched")
         start_day = now.date() if healthy else ret_day
+        if start_day and win.rosters_locked:            # activated now, he counts from the next game day
+            start_day = max(start_day, target_day)
         ret_asset = asset_from_player(p, year)
         rp, tip = _first_game_on_or_after(ret_asset, start_day, now) if start_day else (None, None)
         entry = IREntry(p.name, v.injury, healthy, ret_day, rp, tip, line)
@@ -254,7 +257,7 @@ def run_ir(league, team, year: int, win, now: datetime, scout=None, ir_slots: in
         ret_games = [ret_asset.games[q] for q in periods if q in ret_asset.games and q >= rp]
         games_txt = " ".join(f"{t:%a}" for t in ret_games) or "none this matchup"
         for o in entry.options:
-            closes = tip  # activation is useless once his first game back has tipped
+            closes = roster_deadline(league, rp, tip)   # useless once his first game back has tipped, or rosters locked
             if o.action == "keep":
                 best = max((x for x in entry.options if x.action != "keep"), key=lambda x: x.score, default=None)
                 move = stamp({"action": "keep", "player": p.name, "player_id": p.playerId}, win, closes)

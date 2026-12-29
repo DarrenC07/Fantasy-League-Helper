@@ -527,7 +527,7 @@ def trade_terms(s) -> str:
 
 def plan_live(con, league, team, win, now: datetime, hist=None, model=None, table=None, pool_raw=None,
               suggestions: bool = True, headlines=None) -> TradePlan:
-    """The market for `win.target_period` (core.timing.decision_window) from ESPN's live rosters and free agents and
+    """The market for `win.target_period` (core.timing.roster_window) from ESPN's live rosters and free agents and
     the store's history (and the news: `headlines`, see engine/moves.live_board), and our suggestions in it. Nothing is
     written to ESPN."""
     from core.league_settings import current

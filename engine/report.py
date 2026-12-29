@@ -5,6 +5,9 @@ The switches (league.toml, core/league_settings.py): `official_report` lets the 
 `absence_curve` puts the measured absence curve into every P(plays) for days ahead. Add/drops, IR moves and trades read
 the news only; a move that names a player the official report has OUT or DOUBTFUL says so in its checks, at the same value.
 
+Two windows (core/timing.py): `win` for the lineup, whose players lock one by one at their own tips, and `roster_win` for
+add/drops, IR moves and trades, which lock for everyone at the day's first tip and are for the next game day from then on.
+
 Lineup, add/drops and IR moves are the run: if they fail, it fails, and the caller falls back to the older agents
 (agents/orchestrator.run_daily). The plan for players still OUT on IR, trades, the matchup projection, the news digest and
 the league section are extras: one that fails is named in `notes`. The last three still come from the older agents.
@@ -15,7 +18,7 @@ from datetime import datetime
 from core.league_settings import current
 from core.proposal import Proposal
 from core.run_schedule import recheck_runs
-from core.timing import decision_window
+from core.timing import decision_window, roster_window
 from engine import lineup as lineups
 from engine import live, moves, official, store
 from engine import trades as trading
@@ -38,6 +41,13 @@ class EngineReport:
     proposals: list[Proposal] = field(default_factory=list)     # lineup, IR moves, add/drops, then trades
     notes: list[str] = field(default_factory=list)              # sources and parts that failed
     tracking: object = None             # agents.action_tracker.TrackReport from just before this run
+    matchup: int = 0                    # the matchup being played
+    roster_win: object = None           # core.timing.roster_window: the window of the roster moves (None = `win`)
+
+    @property
+    def rosters_locked(self) -> bool:
+        """The day's first game has tipped: the roster moves here are for a later day than the lineup."""
+        return self.roster_win is not None and self.roster_win.rosters_locked
 
     @property
     def actions(self) -> list[Proposal]:
@@ -46,7 +56,7 @@ class EngineReport:
 
     @property
     def next_check(self) -> datetime | None:
-        """The next planned re-check of the day these moves are for."""
+        """The next planned re-check of the day the lineup is for."""
         return next((r.at for r in recheck_runs(self.win.target_slate) if r.at > self.now), None)
 
 
@@ -65,6 +75,7 @@ def run(league, me, year: int, now: datetime | None = None, get=None) -> EngineR
             return None
 
     win = decision_window(league, now)
+    roster_win = roster_window(league, win)
     tonight, later, stale = live.rosters(league, win)
     notes += [stale] if stale else []
     mine = live.our_team(later, me)
@@ -77,12 +88,14 @@ def run(league, me, year: int, now: datetime | None = None, get=None) -> EngineR
                           pause=official.PAUSE_S)
         same, day = live.models(con, win)
         plan = lineups.plan_live(con, tonight, live.our_team(tonight, me), win, now, news=inj.tonight(day), **same)
-        mv = moves.plan_live(con, later, mine, win, now, pool_raw=free, headlines=inj.news, **same)
-        deals = extra("The trade check", trading.plan_live, con, later, mine, win, now, pool_raw=free, headlines=inj.news, **same)
+        mv = moves.plan_live(con, later, mine, roster_win, now, pool_raw=free, headlines=inj.news, **same)
+        deals = extra("The trade check", trading.plan_live, con, later, mine, roster_win, now, pool_raw=free, headlines=inj.news,
+                      **same)
         todo = mv.proposals()
         news = trading.latest_news(con, {pid for p in todo for pid in players_in(p)}, now)
     cleared = extra("The plan for players still OUT on IR", moves.when_cleared, mv.board, mv.ros_w, same["table"]) or []
-    out = EngineReport(now, me.team_name, win, inj, plan, mv, cleared, deals)
+    out = EngineReport(now, me.team_name, win, inj, plan, mv, cleared, deals, matchup=league.currentMatchupPeriod,
+                       roster_win=roster_win)
     for p in todo:
         p.checks += [f"[News] {name}: {news[pid]}" for pid, name in players_in(p).items() if pid in news]
     out.proposals, expired = drop_expired([p for p in [plan.proposal()] if p] + todo
@@ -132,7 +145,7 @@ def add_checks(r: EngineReport) -> None:
     dropped = {}
     for p in r.proposals:
         p.checks[:0] = report_checks(p, r.moves, r.injuries)
-        if p.kind in ("add_drop", "ir") and p.move.get("drop"):
+        if p.kind in ("add_drop", "ir") and p.move.get("drop") and not r.rosters_locked:    # locked: he still plays tonight
             tip = r.lineup.tips.get(p.move["drop_id"])
             if not (p.move.get("via") == "waivers" and tip and p.closes_at and p.closes_at > tip):  # else he plays first
                 dropped.setdefault(p.move["drop"], p.id)

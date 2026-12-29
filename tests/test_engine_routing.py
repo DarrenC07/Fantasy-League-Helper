@@ -21,7 +21,7 @@ from core.proposal import Proposal  # noqa: E402
 from core.run_schedule import PRE_LOCK, RECOMPUTE, PlannedRun, RunState  # noqa: E402
 from engine import posts, report  # noqa: E402
 from tests.fake_league import TARGET, at  # noqa: E402
-from tests.test_engine_posts import ir_roster, line_with, trade  # noqa: E402
+from tests.test_engine_posts import ir_roster, line_with, star_pool, trade  # noqa: E402
 from tests.test_engine_report import PRE_LOCK as NOW  # noqa: E402
 from tests.test_engine_report import good_pool, world  # noqa: E402, F401 - `world` is a fixture
 
@@ -159,6 +159,7 @@ def test_the_rerun_after_a_move_is_one_engine_post(scripts, monkeypatch):
         r.tracking = rep
         return rep, r
     monkeypatch.setattr(alerts, "track_and_recompute", tracked)
+    RunState(last_call=TARGET).save(NOW)                                # the day's last call is out
     alerts.track(NS(year=2027), NOW, True, scripts.session, None)
     (text, _), = scripts.sent
     assert len(text) <= 2000 and text.count("ACTIVATE x") == 1 and "**Before the next tip" in text
@@ -187,3 +188,102 @@ def test_the_daily_script_posts_the_engine_and_remembers_it(scripts, monkeypatch
     assert "early" in line_with(text, "Injury statuses") and attach == scripts.reports / "2026-11-16.md"
     assert RunState.load(scripts.cache).last_posted
 
+
+
+# ---------------- the last call, then the lineup only ----------------
+
+def with_star(scripts):
+    """The scripts' league with a free agent worth adding."""
+    on = ls.current()
+    scripts.world.build(ir_roster(), star_pool())
+    ls.activate(on)
+    scripts.session.update(league=scripts.world.league, me=scripts.world.league.teams[0])
+
+
+def test_the_first_recheck_is_posted_once_more_while_a_roster_move_is_open(scripts):
+    r = orch.run_daily(scripts.world.league, scripts.session["me"], 2027, at(TARGET, "08:00"))
+    orch.mark_posted(r, at(TARGET, "08:00"))                            # the morning post had the same moves
+    scripts.world.rows = [(3, "Third Guard", "OUT")]
+    quiet = orch.run_daily(scripts.world.league, scripts.session["me"], 2027, NOW)
+    orch.mark_posted(quiet, NOW)
+    scripts.run(PRE_LOCK, NOW)
+    (text, _), = scripts.sent
+    assert "**Last call**" in text and any(p.id in text for p in quiet.actions if p.kind != "lineup")
+    scripts.run(PRE_LOCK, NOW + timedelta(minutes=10))
+    assert len(scripts.sent) == 1                                       # once a day
+    assert RunState.load(scripts.cache).last_call == TARGET
+
+
+def test_no_last_call_without_an_open_roster_move_or_with_another_lock(scripts):
+    from tests.test_engine_report import ours
+    me = scripts.session["me"]
+
+    def second_look():
+        scripts.session["league"], scripts.session["me"] = scripts.world.league, scripts.world.league.teams[0]
+        orch.mark_posted(orch.run_daily(scripts.world.league, scripts.world.league.teams[0], 2027, NOW), NOW)
+        scripts.run(PRE_LOCK, NOW)
+        return scripts.sent
+    ls.activate(replace(ls.current(), roster_lock="INDIVIDUAL_GAME"))
+    assert second_look() == [] and me is not None
+    scripts.world.build(ours())
+    ls.activate(replace(ls.current(), engine_posts=True, official_report=True, absence_curve=True))
+    assert second_look() == []
+
+
+def test_after_the_first_tip_a_recheck_only_speaks_up_about_the_lineup(scripts, monkeypatch):
+    from engine import moves
+    with_star(scripts)
+    everyone = moves.fetch_pool
+    monkeypatch.setattr(moves, "fetch_pool", lambda lg: everyone(lg)[1:])
+    scripts.run(PRE_LOCK, NOW)
+    assert "ADD " not in scripts.sent[0][0]
+    monkeypatch.setattr(moves, "fetch_pool", everyone)                  # someone worth adding turns up, the lineup stands
+    scripts.run(PRE_LOCK, at(TARGET, "20:15"))
+    assert len(scripts.sent) == 1
+    scripts.world.rows = [(3, "Third Guard", "AVAILABLE")]              # Third is back: the posted lineup is off
+    scripts.run(PRE_LOCK, at(TARGET, "20:50"))
+    text = scripts.sent[-1][0]
+    assert len(scripts.sent) == 2 and "Nothing to do" in text and "ADD " not in text
+    scripts.run(PRE_LOCK, at(TARGET, "20:55"))
+    assert len(scripts.sent) == 2
+
+
+def test_a_move_of_ours_found_by_a_late_recheck_gets_the_whole_post(scripts, monkeypatch):
+    done = NS(entries=[{"decision": "taken", "id": "0123456789", "kind": "ir", "title": "ACTIVATE x", "at": None, "note": ""}],
+              own_moves=[])
+    plain = game_night.run_tracked
+    with_star(scripts)
+    scripts.run(PRE_LOCK, NOW)
+    monkeypatch.setattr(game_night, "run_tracked", lambda *a, **k: replace(plain(*a, **k), tracking=done))
+    scripts.run(PRE_LOCK, at(TARGET, "20:15"))
+    text = scripts.sent[-1][0]
+    assert len(scripts.sent) == 2 and "ACTIVATE x" in text and "ADD " in text
+
+
+# ---------------- the older agents under the roster lock ----------------
+
+def test_the_older_agents_plan_roster_moves_for_the_next_game_day_too(world, monkeypatch):  # noqa: F811
+    from agents import (adjustments, ir_options, league_watcher, lineup_optimizer, live_alerts, news_digest, trade_analyst,
+                        waiver_scout, web_news)
+    seen = {}
+
+    def note(name, out, at_=3):
+        return lambda *a, **k: seen.__setitem__(name, a[at_].target_period) or out
+    world.build()
+    monkeypatch.setattr(web_news, "activate", lambda now: None)
+    monkeypatch.setattr(waiver_scout, "fetch_pool", lambda lg: [])
+    monkeypatch.setattr(adjustments, "activate", lambda *a, **k: None)
+    monkeypatch.setattr(lineup_optimizer, "plan_lineup", note("lineup", NS(proposal=lambda c: None)))
+    monkeypatch.setattr(waiver_scout, "run_scout", note("scout", NS(pool=[], proposals=[])))
+    monkeypatch.setattr(ir_options, "run_ir", note("ir", NS(proposals=[])))
+    monkeypatch.setattr(league_watcher, "week_projection", note("week", NS(matchup=3, opp=None)))
+    monkeypatch.setattr(live_alerts, "save_week_totals", lambda *a: None)
+    monkeypatch.setattr(news_digest, "top_free_agents", lambda s: [])
+    monkeypatch.setattr(news_digest, "save_watch", lambda *a: None)
+    monkeypatch.setattr(news_digest, "run_news", lambda *a, **k: None)
+    monkeypatch.setattr(trade_analyst, "league_contexts", note("contexts", None, 2))
+    monkeypatch.setattr(league_watcher, "run_watch", lambda *a, **k: NS(standings=[]))
+    monkeypatch.setattr(trade_analyst, "run_trades", note("trades", NS(proposals=[])))
+    r = orch.run_agents(world.league, world.league.teams[0], 2027, at(TARGET, "19:30"))
+    assert seen == {"lineup": TARGET, "week": TARGET, "scout": TARGET + 1, "ir": TARGET + 1, "contexts": TARGET + 1, "trades": TARGET + 1}
+    assert r.roster_win.rosters_locked and r.win.phase == "games_live"

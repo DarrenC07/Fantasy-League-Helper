@@ -14,7 +14,8 @@ reports/decisions.jsonl (gitignored, personal data):
     lineup    every change holds in that period's slots (a starter in any starting slot counts: who starts
               is what scores), timestamped by our latest lineup move for those players.
   Feed items count from SLACK before the proposal was first seen until GRACE after its `closes_at`
-  (waiver claims process later: WAIVER_GRACE).
+  (waiver claims process later: WAIVER_GRACE). Where rosters lock at the day's first tip, that is the deadline of every
+  add, drop, IR move and trade; one made just after it is taken, with a note that it counts from the next game day.
 - "not taken": past `closes_at` + grace with no match. If the same move shows up later, the note says when.
 - "cancelled": after a match (or one of our own moves that wasn't proposed), open proposals that conflict with it:
   the same drop or add, a player who just left the roster, the same returning IR player, the same lineup
@@ -29,7 +30,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from core.config import ROOT
-from core.league_settings import NON_STARTER
+from core.league_settings import NON_STARTER, current
 from core.proposal import Proposal
 
 CACHE = ROOT / "cache"
@@ -296,6 +297,14 @@ def match_lineup(t: Tracked, slots, evs: list[Event]) -> Match | None:
     return Match(None, frozenset(), "no lineup move in the feed for these players: time of the check")
 
 
+def late_note(p: Proposal, when: datetime) -> str:
+    """For a roster move made after the first tip it had to beat."""
+    if (p.kind == "lineup" or p.move.get("via") == "waivers" or p.closes_at is None or when <= p.closes_at
+            or not current().rosters_lock_at_first_tip):
+        return ""
+    return "made after that day's first tip: it counts from the next game day"
+
+
 # ---------------- conflicts ----------------
 
 @dataclass
@@ -444,7 +453,7 @@ def track(open_: dict[str, Tracked], evs: list[Event], slots_for, now: datetime,
         used |= m.keys
         del left[t.id]
         when = m.when or now
-        rep.entries.append(entry(t, "taken", now, when, m.note))
+        rep.entries.append(entry(t, "taken", now, when, m.note or late_note(t.p, when)))
         done = footprint(t.p)
         for o in list(left.values()):
             if not o.start <= when <= o.end:

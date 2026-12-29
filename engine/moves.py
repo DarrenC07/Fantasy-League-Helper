@@ -657,6 +657,7 @@ class MovesPlan:
     acq: tuple[int, int] | None                    # (used, limit) this matchup
     waiver_clears: dict[int, datetime]
     unverified: list[str]
+    matchup: int = 0                               # the matchup `days` and `acq` belong to
 
     def proposals(self, show: int = SHOW) -> list:
         out = [proposal(m, self.target_period, self.closes_at, unverified=self._unver(m)) for m in self.result.ir_fixes]
@@ -711,20 +712,21 @@ def fetch_pool(league, size: int = POOL_FETCH) -> list[tuple]:
     return out
 
 
-def acquisitions(league, team) -> tuple[int, int] | None:
-    """(used, limit) this matchup, from ESPN (limit per period x the matchup's days when ESPN sets it per period)."""
+def acquisitions(league, team, matchup: int | None = None) -> tuple[int, int] | None:
+    """(used, limit) this matchup (or `matchup`), from ESPN (limit per period x the matchup's days when ESPN sets it per
+    period). ESPN charges an add to the matchup of the day it counts from."""
     from core.league_settings import current
     from core.schedule import matchup_calendar
-    s = current()
+    s, matchup = current(), matchup or league.currentMatchupPeriod
     if s.acq_limit is None:
         return None
     raw = next(t for t in league.espn_request.league_get(params={"view": "mTeam"})["teams"] if t["id"] == team.team_id)
     used = int(raw.get("transactionCounter", {}).get("matchupAcquisitionTotals", {})
-               .get(str(league.currentMatchupPeriod), 0))
+               .get(str(matchup), 0))
     if not s.acq_per_period:
         return used, int(s.acq_limit)
     cal = matchup_calendar(league)
-    days = cal.days(league.currentMatchupPeriod) if cal and cal.verified else 7
+    days = cal.days(matchup) if cal and cal.verified else 7
     return used, int(round(s.acq_limit * (days or 7)))
 
 
@@ -746,13 +748,13 @@ class LiveBoard:
 def live_board(con, league, players: list, win, hist=None, model=None, table: StreakTable | None = None, pool_raw=None,
                through_final: bool = False, headlines=None, now: datetime | None = None) -> LiveBoard:
     """`players` (espn_api players: a roster, or every roster) and the free-agent pool on the engine's outlook for
-    `win.target_period` (core.timing.decision_window) and the rest of the matchup: stats through
+    `win.target_period` (core.timing.roster_window) and the rest of its matchup: stats through
     `win.stats_final_through`, ESPN's live tags, the latest recorded return dates. `through_final` counts games up to
     the league's last scoring period instead of the NBA season's end. `headlines` (engine/news_tags.NewsTags) as of `now`
     sets P(plays) for each day it says something about, and the return date of a player ESPN gives none for; ESPN's own
     tag stays the one that decides IR eligibility."""
     from core.league_settings import current
-    from core.schedule import remaining_matchup_periods
+    from core.schedule import periods_from
     from engine.history import History
     from engine.lineup import _pro_team_id, final_day, warm
     from engine.projection import Projection
@@ -765,8 +767,7 @@ def live_board(con, league, players: list, win, hist=None, model=None, table: St
     view = hist.view(final_day(pday, win.stats_final_through, day))
     model = model or warm(Projection(), hist, view.through)
     table = table or StreakTable.fit(hist, tuple(x for x in hist.seasons if x < season))
-    periods = [p for p in remaining_matchup_periods(league, date.fromisoformat(pday[league.scoringPeriodId]))
-               if p >= win.target_period] or [win.target_period]
+    periods = periods_from(league, win.target_period, date.fromisoformat(pday[league.scoringPeriodId]))
     days = [pday[p] for p in periods if p in pday]
     starting = set(s.starter_slots)
 
@@ -833,12 +834,13 @@ def live_board(con, league, players: list, win, hist=None, model=None, table: St
 
 def plan_live(con, league, team, win, now: datetime, hist=None, model=None, table: StreakTable | None = None,
               pool_raw=None, headlines=None, only: set[int] | None = None) -> MovesPlan:
-    """Add/drop and IR moves for `win.target_period` (core.timing.decision_window) over the rest of the matchup, from
+    """Add/drop and IR moves for `win.target_period` (core.timing.roster_window) over the rest of its matchup, from
     the store's history (stats through `win.stats_final_through`), ESPN's live roster, free-agent pool, standings
     and acquisitions, the latest recorded return dates, and the news (`headlines`, see `live_board`). `only`: judge
     just these free agents (player ids). Nothing is written to ESPN."""
     from core.league_settings import current
-    s = current()
+    from core.schedule import matchup_of
+    s, matchup = current(), matchup_of(league, win.target_period)
     lb = live_board(con, league, list(team.roster), win, hist, model, table, pool_raw, headlines=headlines, now=now)
     pts = {}
     for t in league.teams:
@@ -848,6 +850,6 @@ def plan_live(con, league, team, win, now: datetime, hist=None, model=None, tabl
     per_week = max(1.0, (me.wins + me.losses + getattr(me, "ties", 0)) / played)
     weeks_left = max(0, s.regular_matchups - played) if s.regular_matchups else None
     w, label = ros_weight(pts, team.team_id, s.playoff_teams, per_week, weeks_left, s.before_deadline(now))
-    acq = acquisitions(league, team)
+    acq = acquisitions(league, team, matchup)
     return MovesPlan(win.target_period, lb.day, lb.days, lb.through, win.closes_at, lb.board, evaluate(lb.board, w, only=only), w, label,
-                     acq, lb.waiver_clears, lb.unverified)
+                     acq, lb.waiver_clears, lb.unverified, matchup)

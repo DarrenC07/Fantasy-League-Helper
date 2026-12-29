@@ -223,3 +223,61 @@ def test_a_claim_that_clears_after_his_game_does_not_hold_the_lineup_up(world, m
         return any("is also the drop in" in c for c in lineup.checks)
     assert warned(None)                                         # a free agent: the drop happens at once
     assert not warned(at(TARGET + 1, "03:00"))                  # he plays tonight, the claim clears after it
+
+
+# ---------------- rosters lock at the day's first tip, lineups at each player's own ----------------
+
+def test_once_a_game_has_tipped_roster_moves_are_for_the_next_game_day_and_the_lineup_is_still_tonights(world):
+    world.build(free=good_pool()).rows = [(3, "Third Guard", "OUT")]
+    r = world.run(at(TARGET, "19:30"))
+    lineup, add = r.proposals[0], next(p for p in r.proposals if p.move.get("add") == "Free Guard")
+    assert (lineup.move["period"], lineup.closes_at) == (TARGET, at(TARGET, "21:00"))          # Third Guard's own tip
+    assert (add.move["period"], add.closes_at) == (TARGET + 1, at(TARGET + 1, "19:00"))
+    assert r.rosters_locked and r.moves.days[0] == day(TARGET + 1)                              # tonight doesn't count for it
+
+
+def test_before_the_first_tip_every_roster_move_closes_at_it(world):
+    from tests.test_engine_posts import ir_roster, star_pool
+    world.build(ir_roster(), star_pool())
+    r = world.run(PRE_LOCK)
+    moves_ = [p for p in r.proposals if p.kind in ("add_drop", "ir")]
+    assert {p.kind for p in moves_} == {"add_drop", "ir"} and {p.closes_at for p in moves_} == {at(TARGET, "19:00")}
+    assert not r.rosters_locked and r.moves.days[0] == day(TARGET)
+
+
+def test_with_any_other_roster_lock_moves_still_count_tonight(world):
+    world.build(free=good_pool())
+    r = world.run(at(TARGET, "19:30"), roster_lock="INDIVIDUAL_GAME")
+    add = next(p for p in r.proposals if p.move.get("add") == "Free Guard")
+    assert (add.move["period"], add.closes_at) == (TARGET, at(TARGET, "21:00")) and not r.rosters_locked
+
+
+def test_trades_follow_the_roster_lock(world, monkeypatch):
+    world.build()
+    seen = []
+    monkeypatch.setattr(report.trading, "plan_live", lambda con, lg, me, win, now, **k: seen.append(win.target_period) or None)
+    world.run(PRE_LOCK)
+    world.run(at(TARGET, "19:30"))
+    assert seen == [TARGET, TARGET + 1]
+
+
+def test_a_drop_made_after_the_first_tip_leaves_tonights_lineup_alone(world):
+    def warned(now):
+        world.build(free=good_pool()).rows = [(3, "Third Guard", "OUT")]
+        r = world.run(now)
+        lineup, add = r.proposals[0], next(p for p in r.proposals if p.move.get("add") == "Free Guard")
+        lineup.checks, lineup.move["changes"] = [], [[add.move["drop"], "BE", "UT"]]
+        report.add_checks(r)
+        return any("is also the drop in" in c for c in lineup.checks)
+    assert warned(PRE_LOCK) and not warned(at(TARGET, "19:30"))         # he still plays for us tonight
+
+
+def test_on_a_matchups_last_evening_moves_are_planned_for_the_next_matchup_and_its_budget(world):
+    free = good_pool()
+    world.build(free=free, used=7)
+    sunday = 3 * 7                                                      # matchup 3 = periods 15-21
+    world.league = fl.league(ours(), world.league.teams[1].roster, free, period=sunday, used=7)
+    before, after = world.run(at(sunday, "18:15")), world.run(at(sunday, "19:30"))
+    assert before.moves.days == [day(sunday)] and before.moves.acq == (7, 7)
+    assert after.moves.days == [day(p) for p in range(22, 29)] and after.moves.acq == (0, 7)
+    assert before.moves.matchup == 3 and after.moves.matchup == 4

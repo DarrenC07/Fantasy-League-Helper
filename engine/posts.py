@@ -4,6 +4,10 @@ whether a re-check has anything new. Formatting only: nothing is fetched or deci
 A post reads in this order, inside Discord's limit: the IR lock warning, what to do before the next tip, then the rest
 (later moves, plans for IR players still out, matchup score and top-N race, injury statuses, news). Too long: lines are
 shortened, then left out, from the end up. The moves before the next tip keep their ids whatever happens.
+
+Adds, drops and IR moves lock at the day's first tip. The first re-check of a day is their last call: it is posted again
+while one is open (agents/orchestrator.recheck). After that tip they never stand under "before the next tip": they count
+from the next game day, and a re-check (`lineup_only`) leaves them out.
 """
 import re
 from datetime import datetime
@@ -14,6 +18,7 @@ from core.proposal import Proposal, proposal_id
 from engine.moves import Move
 from engine.report import EngineReport, players_in
 
+ROSTER_KINDS = ("add_drop", "ir")
 NEWS_LINES = 3
 LONG, SHORT = 230, 110          # characters of a news line, in full and shortened
 WATCH = 180                     # ... of the league watch's first flag
@@ -32,25 +37,48 @@ def is_engine(r) -> bool:
 
 # ---------------- the post ----------------
 
-def post_text(r: EngineReport, head: str = "", limit: int = DISCORD_LIMIT) -> str:
+def post_text(r: EngineReport, head: str = "", limit: int = DISCORD_LIMIT, last_call: bool = False,
+              lineup_only: bool = False) -> str:
     tip = next_tip(r)
     now_, later = [], []
     for p in r.actions:
-        (now_ if p.closes_at is None or tip is None or p.closes_at <= tip else later).append(p)
+        waits = r.rosters_locked and p.kind in ROSTER_KINDS
+        (later if waits or (p.closes_at and tip and p.closes_at > tip) else now_).append(p)
     lines = [(head,)] if head else []
+    if last_call:
+        lines += [(f"**Last call** for adds, drops and IR moves: rosters lock at {r.roster_win.closes_at:%H:%M}, the day's first "
+                   "tip.",)]
     lines += [(f"**{r.team_name}**: {r.now:%a %b %d %H:%M} {tz_label()}",), (r.win.describe(r.now), "")]
-    lines += [(x,) for x in lock_lines(r)]
+    lines += [(x,) for x in ([] if lineup_only else lock_lines(r))]
     if r.tracking is not None and r.tracking.entries:
         from agents.formatting import tracking_lines
         lines += [("Tracked:",)] + [(f"- {x}",) for x in tracking_lines(r.tracking, short=True)]
     lines += [(f"**Before the next tip ({tip:%a %H:%M})**" if tip else "**Now**",)]
     lines += [move_forms(r, p) for p in now_] or [("- Nothing to do.",)]
-    lines += [("**Then**",)] + [move_forms(r, p) for p in later]
+    last = (f"Report: reports/{r.now:%Y-%m-%d}.md",)
+    if lineup_only:
+        lines += status_forms(r) + [(f"- {x}",) for x in r.notes]
+        lines += [(f"Rosters are locked: adds, drops and IR moves count from {roster_day(r)}. They come with the next full "
+                   "post.", "")]
+        return fit(lines, last, limit)
+    lines += [("**Then**" if not r.rosters_locked else
+               f"**Adds, drops and IR moves: rosters are locked, so they count from {roster_day(r)}**",)]
+    lines += [move_forms(r, p) for p in later]
     lines += [ir_plan_forms(r, m) for m in r.ir_plans]
     lines += [(f"- {x}",) for x in (adds_line(r), matchup(r)) if x]
     lines += [(f"- {x}",) for x in r.notes]
     lines += status_forms(r) + [news_forms(x) for x in news(r)[:NEWS_LINES]] + watch_forms(r)
-    return fit(lines, (f"Report: reports/{r.now:%Y-%m-%d}.md",), limit)
+    return fit(lines, last, limit)
+
+
+def roster_day(r: EngineReport) -> str:
+    """The game day a roster move made now counts from."""
+    return f"{r.roster_win.closes_at:%a %b %d}" + (", the next matchup" if new_matchup(r) else "")
+
+
+def new_matchup(r: EngineReport) -> bool:
+    """The roster moves are for the matchup after the one being played: "this week" is that one."""
+    return r.moves.matchup > r.matchup
 
 
 def fit(lines: list[tuple[str, ...]], last: tuple[str, ...], limit: int) -> str:
@@ -114,6 +142,8 @@ def move_forms(r: EngineReport, p: Proposal) -> tuple[str, str]:
                 (False, True): "Waiver claim. "}.get((locked, claim), "")
     else:
         why = f"{m['activate']} is not OUT anymore, so no add can go through until he is active"
+    twin = next(iter(same_drop(r, m.get("drop"), before=p)), None)
+    lead = f"Instead of `{twin}` (same drop). {lead}" if twin else lead
     give = _named(r, m.get("drop_id"), m["drop"]) if m.get("drop") else \
         f"nothing ({m['to_ir']} is OUT and goes to IR)" if m.get("to_ir") else "nothing (open roster spot)"
     pts = f"{p.week_fp:+.1f} this week, {p.ros_fp:+.0f} rest of season"
@@ -123,6 +153,12 @@ def move_forms(r: EngineReport, p: Proposal) -> tuple[str, str]:
     short = f"- `{p.id}` {p.title}. {lead}Why: {'IR lock' if 'activate' in m else why}. {pts}. We give up: {give}. {_by(p)}" \
         + "".join(f" Official report: {name} {status}." for name, status in hits)
     return full, short
+
+
+def same_drop(r: EngineReport, name: str | None, before: Proposal | None = None) -> list[str]:
+    """The ids of the proposed moves (those listed ahead of `before`) that drop this player: only one of them can be made."""
+    ps = r.actions if before is None else r.actions[:next(i for i, p in enumerate(r.actions) if p is before)]
+    return [p.id for p in ps if name and p.move.get("drop") == name]
 
 
 def reported(r: EngineReport, p: Proposal) -> list[tuple[str, str]]:
@@ -164,8 +200,9 @@ def why_not(r: EngineReport, pid) -> str:
 
 def ir_plan_forms(r: EngineReport, m: Move) -> tuple[str, str]:
     a = m.activate
-    clash = next((p.id for p in r.actions if m.drop and p.move.get("drop") == m.drop.name), None)
-    only = f", if you don't make `{clash}`" if clash else ""
+    clash = same_drop(r, m.drop.name if m.drop else None)
+    only = f", if you make none of {', '.join(f'`{x}`' for x in clash)}" if len(clash) > 1 else \
+        f", if you don't make `{clash[0]}`" if clash else ""
     back = f" (back about {datetime.fromisoformat(a.expected_return):%a %b %d})" if a.expected_return else ""
     what = f"IR {m.to_ir.name}" if m.to_ir else f"drop {m.drop.name}" if m.drop else "use the open spot"
     give = f" We give up: {m.drop.name}{f' ({m.drop.fpg:.1f} FP/G)' if m.drop.fpg is not None else ''}." if m.drop else ""
@@ -178,11 +215,12 @@ def adds_line(r: EngineReport) -> str:
     if r.moves.acq is None:
         return ""
     used, limit = r.moves.acq
+    adds, of = ("Adds for the next matchup", "in it") if new_matchup(r) else ("Adds", "this matchup")
     if used >= limit:
-        return f"Adds: none left this matchup ({used}/{limit} used)."
+        return f"{adds}: none left {of} ({used}/{limit} used)."
     if any(p.move.get("add") for p in r.actions):
-        return f"Adds: {used}/{limit} used."
-    return f"Adds: hold, nobody free beats our cheapest drop by enough ({used}/{limit} used)."
+        return f"{adds}: {used}/{limit} used."
+    return f"{adds}: hold, nobody free beats our cheapest drop by enough ({used}/{limit} used)."
 
 
 def matchup(r: EngineReport) -> str:
@@ -241,10 +279,10 @@ def watch_forms(r: EngineReport) -> list[tuple[str, str]]:
 # ---------------- anything new? ----------------
 
 def move_key(r: EngineReport, kind: str, move: dict) -> str:
-    """The move itself, whatever id it was posted under: its deadline moves with the clock and doesn't count; of a lineup,
-    who comes in and who with a game sits (which idle player makes room, and in which slot a starter stands, changes no
-    points)."""
-    move = {k: v for k, v in move.items() if k != "closes_at"}
+    """The move itself, whatever id it was posted under: its deadline and, for a roster move, the day it counts from move
+    with the clock and don't count; of a lineup, who comes in and who with a game sits (which idle player makes room, and in
+    which slot a starter stands, changes no points)."""
+    move = {k: v for k, v in move.items() if k != "closes_at" and (kind == "lineup" or k != "period")}
     if kind == "lineup":
         plays = {c.name for c in r.lineup.cands if c.has_game}
         move["changes"] = sorted([n, to != "BE"] for n, frm, to in move["changes"]
@@ -270,6 +308,20 @@ def signature(r: EngineReport) -> list[str]:
     return sig
 
 
+def lineup_key(sig: list[str]) -> list[str]:
+    """The lineup's part of a signature."""
+    return [x for x in sig if x.startswith("lineup:")]
+
+
+def lineup_news(r: EngineReport, last: list[str], until: datetime | None) -> bool:
+    """With rosters locked: is there anything new about the lineup since the last post (`last` = its signature, `until` =
+    when its lineup closed)? A lineup that is no longer proposed is news only while it could still be set."""
+    now_, said = lineup_key(signature(r)), lineup_key(last)
+    if now_:
+        return now_ != said
+    return bool(said) and until is not None and r.now < until
+
+
 # ---------------- the report file ----------------
 
 def render_markdown(r: EngineReport) -> str:
@@ -286,6 +338,7 @@ def render_markdown(r: EngineReport) -> str:
     out = [f"# {r.team_name}: report {r.now:%a %b %d %Y, %H:%M} {tz_label()}", "", f"**{w.describe(r.now)}**", "",
            f"Stats final through period {w.stats_final_through}"
            + ("." if w.phase == "stats_final" else " (tonight's numbers are partial: don't judge players on them yet)."), ""]
+    out += [f"**{r.roster_win.describe(r.now)}**", ""] if r.rosters_locked else []
     out += [f"**{x}**" for x in lock_lines(r)] + ([""] if lock_lines(r) else [])
     out += [f"## Proposals ({len(r.actions)})", ""] + ([] if r.actions else ["No moves proposed.", ""])
     for p in r.actions:

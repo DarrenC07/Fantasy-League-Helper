@@ -428,3 +428,18 @@ def test_engine_shapes_add_only_activate_only_and_ir_add():
     rep = run(opened(add_only, act, ir_add), ts, when + timedelta(minutes=5))
     assert decisions(rep) == {add_only.id: "taken", act.id: "taken", ir_add.id: "taken"}
     assert 5 in footprint(ir_add).joins
+
+
+def test_a_move_made_just_after_the_first_tip_is_taken_and_says_from_when_it_counts():
+    from dataclasses import replace
+
+    from core import league_settings as ls
+    p, claim = add_drop(1, 2), add_drop(5, 6, via="waivers")
+    ts = [topic(CLOSES + timedelta(minutes=10), fa_add(1), drop(2)), topic(CLOSES + timedelta(hours=9), fa_add(5), drop(6))]
+    now = CLOSES + timedelta(hours=10)
+    ls.activate(replace(ls.DEFAULT, roster_lock=ls.FIRST_TIP_LOCK))
+    notes = {e["id"]: (e["decision"], e["note"]) for e in run(opened(p, claim), ts, now).entries}
+    assert notes[p.id][0] == "taken" and "counts from the next game day" in notes[p.id][1]
+    assert notes[claim.id] == ("taken", "")                             # a claim is made before and processes later
+    ls.activate(ls.DEFAULT)
+    assert all(e["note"] == "" for e in run(opened(p, claim), ts, now).entries)

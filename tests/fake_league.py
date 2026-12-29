@@ -19,7 +19,8 @@ TIPS = {1: "19:00", 2: "19:00", 3: "21:00", 4: "21:00", 5: "22:30", 6: "22:30"}
 GUARD, CENTER = (0, 11), (4, 11)        # ESPN slot ids: PG + UT, C + UT
 SETTINGS = replace(ls.DEFAULT, scoring={"PTS": 1}, starter_slots=("PG", "C", "UT"), bench_slots=2, ir_slots=1,
                    playoff_teams=1, matchup_units={1: [1], 2: [2], 3: [3], 4: [4]}, regular_matchups=4, final_period=DAYS,
-                   acq_limit=1.0, acq_per_period=True)
+                   acq_limit=1.0, acq_per_period=True, roster_lock=ls.FIRST_TIP_LOCK,
+                   lineup_lock="INDIVIDUAL_GAME")
 
 
 def day(period: int) -> str:

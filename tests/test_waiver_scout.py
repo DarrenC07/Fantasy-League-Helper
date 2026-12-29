@@ -176,3 +176,34 @@ def test_claim_text_shows_our_live_waiver_position():
     t = claim_text(datetime(2026, 12, 16, 3), "Charles Bassey", 8, 10, "ET")
     assert "processes Wed Dec 16 03:00 ET; we're #8 of 10 in waiver order" in t and "keep Charles Bassey" in t
     assert "we're" not in claim_text(datetime(2026, 12, 16, 3), "X", None, 10, "ET")
+
+
+# ---------------- rosters lock at the day's first tip, whoever plays in it ----------------
+
+def test_a_free_agent_with_a_late_game_has_to_be_added_before_the_days_first_tip(monkeypatch):
+    from dataclasses import replace
+
+    from agents import waiver_scout as ws
+    from core import league_settings as ls
+    from core.timing import decision_window
+    from tests import fake_league as fl
+    from tests.fake_league import TARGET, at, player
+    late, drop = player(21, "Late Guard", 5, 28), player(5, "Deep Guard", 3, 5)         # his games tip at 22:30
+    lg = fl.league([drop], [player(11, "Rival Guard", 2, 25)], [late])
+    lg.player_info = lambda **k: []
+    v = _view("x", 20, 28.0, 28.0, 28.0)
+    add = Asset("Late Guard", UT, 28, {TARGET: at(TARGET, "22:30")}, status="FREEAGENT", view=v, player_id=21)
+    m = Move(add, Asset("Deep Guard", UT, 5, {}, view=v, player_id=5), 28.0, 1, 100.0, 0.0)
+    monkeypatch.setattr(ws, "scout_moves", lambda *a, **k: ([m], [TARGET], [add], ws.Replacement()))
+    monkeypatch.setattr(ws, "roster_assets", lambda *a: [m.drop])
+    monkeypatch.setattr(ws, "form_move", lambda roster, mv, *a: mv)
+    monkeypatch.setattr("agents.lineup_optimizer.healthy_on_ir", lambda *a: [])
+
+    def closes(**settings):
+        ls.activate(replace(fl.SETTINGS, **settings))
+        now = at(TARGET, "18:00")
+        (p,) = ws.run_scout(lg, lg.teams[0], 2027, decision_window(lg, now), now).proposals
+        assert f"{p.closes_at:%H:%M}" in p.how
+        return p.closes_at
+    assert closes() == at(TARGET, "19:00")
+    assert closes(roster_lock="INDIVIDUAL_GAME") == at(TARGET, "22:30")

@@ -25,7 +25,8 @@ POINTS_LEAGUE = {
         item(11, -2.0), item(14, -1.0), item(16, -1.0), item(0, 1.0), item(6, 1.0), item(15, 1.0),
         item(17, 1.0), item(3, 2.0), item(13, 2.0), item(1, 4.0), item(2, 4.0)]},
     "rosterSettings": {"lineupSlotCounts": {"0": 1, "1": 1, "2": 1, "3": 1, "4": 1, "5": 1, "6": 1, "7": 0,
-                                            "8": 0, "9": 0, "10": 0, "11": 3, "12": 4, "13": 3, "14": 0}},
+                                            "8": 0, "9": 0, "10": 0, "11": 3, "12": 4, "13": 3, "14": 0},
+                       "rosterLocktimeType": "FIRSTGAME_SCORINGPERIOD", "lineupLocktimeType": "INDIVIDUAL_GAME"},
     "tradeSettings": {"deadlineDate": int(datetime(2027, 2, 22, 12, 0).timestamp() * 1000), "revisionHours": 0,
                       "vetoVotesRequired": 0},
     "acquisitionSettings": {"matchupAcquisitionLimit": 1.0, "matchupLimitPerScoringPeriod": True},
@@ -74,6 +75,15 @@ def test_other_league_from_payload():
     assert (s.acq_limit, s.acq_per_period) == (4.0, False)
     assert s.top_n_bonus == 0 and s.tz_label == "PT"
     assert s.fantasy_points(LINE) == 20 + 4 + 6 + 7.5 + 6 + 3 + 3 - 3
+
+
+def test_the_two_locks_are_read_from_espn():
+    s = ls.from_payload(POINTS_LEAGUE)
+    assert (s.roster_lock, s.lineup_lock) == ("FIRSTGAME_SCORINGPERIOD", "INDIVIDUAL_GAME")
+    assert s.rosters_lock_at_first_tip
+    other = ls.from_payload({**POINTS_LEAGUE, "rosterSettings": {"rosterLocktimeType": "INDIVIDUAL_GAME"}})
+    assert other.roster_lock == "INDIVIDUAL_GAME" and not other.rosters_lock_at_first_tip
+    assert not ls.from_payload(OTHER_LEAGUE).rosters_lock_at_first_tip and not ls.DEFAULT.rosters_lock_at_first_tip
 
 
 def test_unlimited_acquisitions_and_unknown_stats():

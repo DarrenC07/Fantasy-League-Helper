@@ -161,13 +161,25 @@ not cost the other team's lineup much, since a deal the other side dislikes won'
 ## Timing
 
 NBA games are played at night. A day's stats aren't final until its last game ends, which can be after
-midnight Eastern, and each player's lineup slot locks at his own tip-off. `core/timing.py:
-decision_window()` turns the league's pro schedule into three facts every agent starts from:
+midnight Eastern. Two locks, both read from ESPN (`rosterLocktimeType`, `lineupLocktimeType`), close a day:
+
+- **Lineup**: with individual locking, each player can be started or benched until his own tip-off.
+- **Rosters**: with the first-game lock, adds, drops, IR moves and trades lock for the whole league at the day's first
+  tip-off, whoever plays in it. Made later they still go through, but count from the next game day. Checked on ten weeks
+  of league activity: 417 such moves were made after a first tip and none counted that day, IR moves and trades included.
+  ESPN charges the add to the matchup of the day it counts from.
+
+`core/timing.py:decision_window()` turns the league's pro schedule into three facts every agent starts from:
 
 - `stats_final_through`: the last day whose stats are complete (never judge a player on a half-finished
   night);
 - `target_period`: the day the decisions are for;
 - `closes_at`: that day's first tip-off, the deadline every proposal states.
+
+`roster_window()` gives the same facts for adds, drops, IR moves and trades. Until the first tip it is the same window.
+After it, it is the next game day's: today's games don't count for the move, that day's first tip is its deadline, and on
+a matchup's last evening the plan covers the next matchup, with that one's acquisition budget. With any other
+`rosterLocktimeType` both windows stay the same.
 
 While games are live the window has a fourth phase. Once every game of the night has tipped, nothing about
 that day can change, but its stats are still partial: the window then targets the next game day (deadline =
@@ -206,7 +218,8 @@ a tracked move wouldn't fit in what's left of its task's time limit, it marks a 
 next due check does it. The alert poll also asks for a re-run when one of the user's players changes injury
 status, so the lineup and IR proposals follow the news within minutes. A pre-lock re-check posts to Discord
 only when its proposal ids, loud warnings or tracked moves differ from the last post; otherwise it only
-writes the report. Every entry point retries the league load on network errors (a PC that just woke often
+writes the report. The day's first re-check is the last call: it is posted once more, even with nothing new, while an add,
+drop or IR move is open. Later re-checks are about the lineup only. Every entry point retries the league load on network errors (a PC that just woke often
 has no network for a minute) and never marks a run as started before ESPN answered. Nothing is executed:
 every run only proposes.
 
@@ -635,8 +648,10 @@ come from the engine, so no two disagree. Off, the older agents run exactly as b
   and, at most once per 15 minutes, the newest official report. A starter whose status got worse, to questionable or below,
   sets off one message: who to start instead, his expected points and lock time. Once per change; what a full post already
   said isn't repeated.
+- **After the first tip** no add, drop or IR move stands under "before the next tip": they are listed for the next game day.
+  A late re-check speaks up only when the lineup changed, or when the lineup it posted earlier no longer holds.
 - **Alerts** (`engine/alerts.py`): a player another team drops is valued by the same move search as the full run, and a
-  completed trade by both rosters before and after it. The engine isn't started when the scheduled task has under three
+  completed trade by both rosters before and after it. While rosters are locked the alert says from which day an add counts. The engine isn't started when the scheduled task has under three
   minutes left.
 
 ## Design choices

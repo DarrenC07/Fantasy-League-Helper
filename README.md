@@ -46,7 +46,7 @@ alerts (every 5 minutes, 7 AM to 1 AM ET):
 
 ### Timing
 
-NBA stats aren't final until the last game of the night ends, and each player's lineup slot locks at his own tip-off. Every agent starts from one function, `decision_window()`, which gives the last day with final stats, the day being decided, and the deadline (that day's first tip-off). Every proposal states that deadline.
+NBA stats aren't final until the last game of the night ends. Two locks close a day, and both settings are read from ESPN: a player can be started or benched until his own tip-off, while adds, drops, injured-reserve moves and trades can lock for the whole league at the day's first tip-off. Every agent starts from one function, `decision_window()`, which gives the last day with final stats, the day being decided, and the deadline. `roster_window()` gives the same for roster moves: once the first game has tipped, they are planned for the next game day. Every proposal states its deadline.
 
 ### Design choices
 

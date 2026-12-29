@@ -171,6 +171,8 @@ class RunState:
     recompute_pending: bool = False                         # the alert poll deferred a re-run after a match
     recompute_reason: str | None = None                     # ...or asked for one (a status change of ours)
     last_posted: list[str] = field(default_factory=list)    # signature of the last run posted to Discord
+    lineup_until: str | None = None                         # ...and when the lineup it proposed closes (iso)
+    last_call: int = 0                                      # the period whose last call for roster moves is out
 
     @classmethod
     def load(cls, cache_dir: Path = CACHE) -> "RunState":

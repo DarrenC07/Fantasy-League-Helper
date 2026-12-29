@@ -48,6 +48,7 @@ class DailyReport:
     proposals: list[Proposal] = field(default_factory=list)
     tracking: object = None          # agents/action_tracker.TrackReport from just before this run
     engine_error: str | None = None  # the rebuilt engine was asked first and failed with this
+    roster_win: object = None        # core.timing.roster_window: add/drops, IR moves and trades (None = `win`)
 
 
 def run_daily(league, me, year: int, now: datetime | None = None):
@@ -78,7 +79,7 @@ def run_agents(league, me, year: int, now: datetime | None = None) -> DailyRepor
     from agents.lineup_optimizer import plan_lineup
     from agents.trade_analyst import assess_completed, league_contexts, run_trades
     from agents.waiver_scout import run_scout
-    from core.timing import decision_window
+    from core.timing import decision_window, roster_window
 
     from agents import web_news
     from agents.news_digest import pool_teams, run_news, save_watch, top_free_agents
@@ -86,6 +87,7 @@ def run_agents(league, me, year: int, now: datetime | None = None) -> DailyRepor
     now = now or datetime.now()
     web_news.activate(now)   # RotoWire + NBC: every news check below (scout, IR, trades) merges them
     win = decision_window(league, now)
+    roster_win = roster_window(league, win)     # after the first tip: the next game day
     from agents import adjustments
     from agents.news_digest import opponent
     from agents.waiver_scout import fetch_pool
@@ -99,8 +101,8 @@ def run_agents(league, me, year: int, now: datetime | None = None) -> DailyRepor
         adjust = None
         print(f"projection adjustments failed ({type(e).__name__}: {e})")
     plan = plan_lineup(league, me, year, win, now)
-    scout = run_scout(league, me, year, win, now, raw_pool)
-    ir = run_ir(league, me, year, win, now, scout)
+    scout = run_scout(league, me, year, roster_win, now, raw_pool)
+    ir = run_ir(league, me, year, roster_win, now, scout)
     week = week_projection(league, me, year, win, now)
     from agents.live_alerts import save_week_totals
     save_week_totals(week, now)  # the live alerts' "before" for a trade's top-5 effect
@@ -112,16 +114,17 @@ def run_agents(league, me, year: int, now: datetime | None = None) -> DailyRepor
     except Exception as e:  # noqa: BLE001 - news must never sink the morning report
         news = None
         print(f"news digest failed ({type(e).__name__}: {e})")
-    ctxs = league_contexts(league, year, win, now, scout.pool) if current().before_deadline(now) else None
+    ctxs = league_contexts(league, year, roster_win, now, scout.pool) if current().before_deadline(now) else None
     watch = run_watch(league, me, year, now, week,
                       assess=(lambda tr: assess_completed(ctxs[0], tr)) if ctxs else None)
-    trades = run_trades(league, me, year, win, now, standings=watch.standings, contexts=ctxs)
+    trades = run_trades(league, me, year, roster_win, now, standings=watch.standings, contexts=ctxs)
     proposals = ([p for p in [plan.proposal(win.closes_at)] if p] + list(ir.proposals) + list(scout.proposals)
                  + list(trades.proposals))
     proposals, expired = drop_expired(proposals, now)
     for p in expired:   # safety net: an agent bug must never send a move whose deadline already passed
         print(f"dropped expired proposal {p.id} ({p.title}): deadline {p.closes_at:%a %H:%M} already passed")
-    return DailyReport(now, me.team_name, win, plan, week, scout, ir, watch, trades, news, adjust, proposals)
+    return DailyReport(now, me.team_name, win, plan, week, scout, ir, watch, trades, news, adjust, proposals,
+                       roster_win=roster_win)
 
 
 def drop_expired(proposals: list[Proposal], now: datetime) -> tuple[list[Proposal], list[Proposal]]:
@@ -184,6 +187,7 @@ def render_markdown(r) -> str:
     w = r.win
     lines = [f"# {r.team_name}: daily report {r.now:%a %b %d %Y, %H:%M} {tz_label()}", "",
              f"**{w.describe(r.now)}**", "",
+             *([f"**{r.roster_win.describe(r.now)}**", ""] if rosters_locked(r) else []),
              f"Stats final through period {w.stats_final_through}"
              + ("." if w.phase == "stats_final" else " (tonight's numbers are partial: don't judge players on them yet)."),
              "", f"## Proposals ({len(r.proposals)})", ""]
@@ -272,11 +276,39 @@ def adjust_focus(r: DailyReport) -> dict[str, str]:
     return out
 
 
-def post_text(r, head: str = "") -> str:
+@dataclass(frozen=True)
+class Recheck:
+    """What a pre-lock re-check does with its run (`recheck`)."""
+    post: bool
+    last_call: bool = False         # the day's reminder of the open roster moves
+    lineup_only: bool = False       # rosters are locked: only the lineup can still change tonight
+
+
+def recheck(r, st) -> Recheck:
+    """`st` = core.run_schedule.RunState. A re-check with nothing new isn't posted, except the day's first one while an add,
+    drop or IR move we propose is open: rosters lock at the day's first tip. After it, only the lineup is news (a move of
+    ours that this run found gets the whole post)."""
+    if not is_engine(r):
+        return Recheck(not nothing_new(r, st.last_posted))
+    from engine import posts
+    ours = r.tracking is not None and any(e["decision"] in ("taken", "cancelled") for e in r.tracking.entries)
+    if r.rosters_locked and not ours:
+        until = datetime.fromisoformat(st.lineup_until) if st.lineup_until else None
+        return Recheck(posts.lineup_news(r, st.last_posted, until), lineup_only=True)
+    last_call = (current().rosters_lock_at_first_tip and r.win.phase == "before_lock" and st.last_call != r.win.target_period
+                 and any(p.kind in posts.ROSTER_KINDS for p in r.actions))
+    return Recheck(last_call or not nothing_new(r, st.last_posted), last_call)
+
+
+def rosters_locked(r) -> bool:
+    return r.roster_win is not None and r.roster_win.rosters_locked
+
+
+def post_text(r, head: str = "", how: Recheck = Recheck(True)) -> str:
     """The Discord text of a full run, `head` first (engine posts keep the whole inside Discord's limit)."""
     if is_engine(r):
         from engine import posts
-        return posts.post_text(r, head)
+        return posts.post_text(r, head, last_call=how.last_call, lineup_only=how.lineup_only)
     return f"{head}\n{summary_text(r)}" if head else summary_text(r)
 
 
@@ -293,6 +325,8 @@ def summary_text(r: DailyReport) -> str:
 
     w = r.win
     out = [f"**{r.team_name}**: {r.now:%a %b %d %H:%M} {tz_label()}", w.describe(r.now)]
+    if rosters_locked(r):
+        out.append(r.roster_win.describe(r.now))
     if r.engine_error:
         out.insert(0, f"!! The new engine failed ({r.engine_error}). This is the older report.")
     if r.tracking is not None and r.tracking.entries:
@@ -347,14 +381,23 @@ def summary_text(r: DailyReport) -> str:
     return "\n".join(out)
 
 
-def mark_posted(r, now: datetime, cache_dir: Path | None = None) -> None:
+def mark_posted(r, now: datetime, cache_dir: Path | None = None, how: Recheck = Recheck(True)) -> None:
     """After a post: its signature for the next re-check, and (engine) the statuses it told for the starter alerts."""
     from core.run_schedule import RunState
     cache_dir = cache_dir or CACHE
     st = RunState.load(cache_dir)
-    st.last_posted = post_signature(r)
+    said, engine = post_signature(r), is_engine(r)
+    if engine:
+        from engine import posts
+        lineup = next((p for p in r.actions if p.kind == "lineup"), None)
+        st.lineup_until = lineup.closes_at.isoformat() if lineup is not None and lineup.closes_at else None
+        if how.lineup_only:                         # the roster moves in the last post are still the last word on them
+            said = posts.lineup_key(said) + [x for x in st.last_posted if x not in posts.lineup_key(st.last_posted)]
+        if how.last_call:
+            st.last_call = r.win.target_period
+    st.last_posted = said
     st.save(now, cache_dir)
-    if is_engine(r):
+    if engine:
         from engine import starters
         starters.remember(r, cache_dir)
 

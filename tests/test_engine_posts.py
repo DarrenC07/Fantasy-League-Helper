@@ -20,6 +20,11 @@ def ir_roster():
             player(6, "Back Guard", 5, 28, "IR"), player(7, "Late Guard", 5, 25, "IR", tag="OUT", missed=3)]
 
 
+def star_pool():
+    """A free agent worth adding even after the IR move."""
+    return [player(21, "Free Guard", 6, 45), *good_pool()[1:]]
+
+
 def trade():
     return Proposal("trade", {"give": ["Star Guard"], "get": ["Rival Guard"], "give_ids": [1], "get_ids": [11]},
                     "TRADE Star for Rival", "why", 1.0, 2.0, "Star Guard", None)
@@ -83,6 +88,19 @@ def test_a_plan_that_drops_the_same_player_as_a_proposed_move_says_which_one_hol
     assert f"if you don't make `{add.id}`" in line_with(posts.post_text(r), "When ESPN clears")
     r.ir_plans = [replace(m, drop=replace(m.drop, name="Someone Else"))]
     assert "if you don't make" not in posts.post_text(r)
+
+
+def test_moves_that_drop_the_same_player_are_alternatives(world):  # noqa: F811
+    world.build(free=star_pool())
+    r = world.run()
+    add = next(p for p in r.actions if p.move.get("add"))
+    twin = replace(add, move={**add.move, "add": "Spare Guard", "add_id": 23}, title="ADD Spare Guard, DROP x")
+    r.proposals.append(twin)
+    text = posts.post_text(r)
+    assert f"Instead of `{add.id}`" in line_with(text, f"`{twin.id}`") and "Instead of" not in line_with(text, f"- `{add.id}`")
+    r.ir_plans = [NS(activate=NS(name="Late Guard", expected_return=None), to_ir=None, week_gain=1.0, ros_fp=0.0,
+                     drop=NS(name=add.move["drop"], fpg=5.0))]
+    assert f"if you make none of `{add.id}`, `{twin.id}`" in line_with(posts.post_text(r), "When ESPN clears")
 
 
 def test_espns_own_tag_is_named_when_nothing_else_is_reported(world):  # noqa: F811
@@ -221,3 +239,73 @@ def test_report_lists_the_lineup_the_adds_and_the_sources(world):  # noqa: F811
                 "decide.py"):
         assert bit in md, bit
     assert report.EngineReport is type(r) and posts.is_engine(r)
+
+
+# ---------------- after the day's first tip rosters are locked ----------------
+
+LATE = at(TARGET, "21:30")              # 19:00 and 21:00 have tipped, 22:30 is ahead
+
+
+def test_nothing_about_the_roster_is_asked_before_the_next_tip_while_rosters_are_locked(world):  # noqa: F811
+    world.build(ir_roster(), star_pool())
+    r = world.run(LATE)
+    text = posts.post_text(r)
+    now_, later = text.split("**Before the next tip (Mon 22:30)**")[1].split("**Adds, drops and IR moves", 1)
+    moves = [p for p in r.actions if p.kind in ("add_drop", "ir")]
+    assert {p.kind for p in moves} == {"add_drop", "ir"}
+    for p in moves:
+        assert p.id not in now_ and "By Tue 19:00" in line_with(later, p.id)
+    assert "count from Tue Nov 17" in later.splitlines()[0] and "22:30" not in later
+    assert "Rosters locked at 19:00" in posts.render_markdown(r)
+
+
+def test_a_claim_that_clears_before_the_next_tip_is_not_asked_before_it_either(world, monkeypatch):  # noqa: F811
+    from engine import moves
+    from tests import fake_league as fl
+    free = [player(21, "Free Guard", 6, 45), *good_pool()[1:]]
+    world.build(free=free)
+    monkeypatch.setattr(moves, "fetch_pool", lambda lg: fl.pool(free, {21: at(TARGET, "22:00")}))
+    r = world.run(LATE)
+    add = next(p for p in r.actions if p.move.get("add") == "Free Guard")
+    assert add.closes_at == at(TARGET, "22:00")
+    text = posts.post_text(r)
+    assert text.index("**Adds, drops and IR moves") < text.index(add.id)
+
+
+def test_a_plan_for_the_next_matchup_says_so(world):  # noqa: F811
+    from tests import fake_league as fl
+    world.build(free=good_pool())
+    world.league = fl.league(ours(), world.league.teams[1].roster, good_pool(), period=21, used=7)
+    text = posts.post_text(world.run(at(21, "19:30")))
+    assert "next matchup" in text and "0/7 used" in text and "none left" not in text
+
+
+def test_the_last_call_says_what_locks_and_when(world):  # noqa: F811
+    world.build(ir_roster(), good_pool())
+    r = world.run()
+    text = posts.post_text(r, HEAD, last_call=True)
+    line = line_with(text, "**Last call**")
+    assert "19:00" in line and "adds, drops and IR moves" in line and text.startswith(HEAD)
+    assert "Last call" not in posts.post_text(r, HEAD)
+
+
+def test_a_later_recheck_is_about_the_lineup_only(world):  # noqa: F811
+    world.build(ir_roster(), star_pool()).rows = [(3, "Third Guard", "OUT")]
+    r = world.run(at(TARGET, "20:15"))
+    r.news = NS(changes=[], mismatches=[], status=[], groups={}, urgent=lambda: [NS(line=lambda: "**Star Guard**: x")])
+    text = posts.post_text(r, HEAD, lineup_only=True)
+    assert r.actions[0].kind == "lineup" and r.actions[0].id in text and "Third Guard OUT (official report)" in text
+    for p in r.actions[1:]:
+        assert p.id not in text
+    assert "News" not in text and "When ESPN clears" not in text and "count from Tue Nov 17" in text
+
+
+def test_a_new_add_idea_is_no_news_after_the_first_tip_and_a_new_lineup_is(world):  # noqa: F811
+    world.build(ir_roster(), star_pool()).rows = [(3, "Third Guard", "OUT")]
+    r = world.run(at(TARGET, "20:15"))
+    said = posts.signature(r)
+    fewer = replace(r, proposals=[p for p in r.proposals if p.kind != "add_drop"])
+    assert not posts.lineup_news(fewer, said, None) and posts.lineup_news(r, [x for x in said if not x.startswith("lineup:")], None)
+    gone = replace(r, proposals=r.proposals[1:])                        # the posted lineup isn't proposed any more
+    assert posts.lineup_news(gone, said, at(TARGET, "21:00"))           # ... and could still be set: say so
+    assert not posts.lineup_news(gone, said, at(TARGET, "20:00")) and not posts.lineup_news(gone, said, None)

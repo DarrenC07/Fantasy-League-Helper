@@ -144,6 +144,7 @@ class DropAlert:
     proposal: object = None
     note: str = ""
     value: str = ""                   # what he'd do for us, in words (engine/alerts.py; else built from `move`)
+    counts_from: datetime | None = None   # rosters are locked: an add made now counts from this game day
 
 
 def verdict(status: str, beats: bool, blocked: bool, acq_left: int) -> str:
@@ -186,7 +187,8 @@ def drop_text(a: DropAlert) -> str:
     if a.status == "ONTEAM":
         return line + " (already picked up again)."
     if a.status == "FREEAGENT":
-        line += " (free agent now, immediate add)"
+        line += (f" (free agent now; rosters are locked, so an add counts from {a.counts_from:%a %b %d})" if a.counts_from else
+                 " (free agent now, immediate add)")
     elif a.status == "WAIVERS":
         when = f"clears {a.clears:%a %H:%M} {tz_label()}" if a.clears else "on waivers"
         rank = f"; we're #{a.waiver_rank} of {a.teams} in waiver order (1 = first claim)" if a.waiver_rank else ""
@@ -206,7 +208,8 @@ def drop_text(a: DropAlert) -> str:
     if a.note:
         line += f". {a.note}"
     if a.proposal is not None:
-        line += f". Proposal `{a.proposal.id}` (`python scripts/decide.py {a.proposal.id} approve`)"
+        by = f", by {a.proposal.closes_at:%a %H:%M}" if a.proposal.closes_at else ""
+        line += f". Proposal `{a.proposal.id}`{by} (`python scripts/decide.py {a.proposal.id} approve`)"
     return line + "."
 
 
@@ -298,10 +301,10 @@ class _Live:
         from agents.lineup_optimizer import healthy_on_ir
         from agents.waiver_scout import (Replacement, acquisition_budget, asset_from_player, fetch_pool,
                                          matchup_periods, roster_assets)
-        from core.timing import decision_window
+        from core.timing import decision_window, roster_window
         adjustments.load_cached(self.now)   # the daily run's availability / role / rest (no requests)
         lg = self.league
-        self.win = decision_window(lg, self.now)
+        self.win = roster_window(lg, decision_window(lg, self.now))
         self.periods, self.now_by_period, self.ros_from = matchup_periods(lg, self.win, self.now)
         self.roster = roster_assets(self.me, self.year)
         pool = [asset_from_player(p, self.year, status) for p, status, _ in fetch_pool(lg)]
@@ -319,6 +322,7 @@ class _Live:
 def assess_drop(live: _Live, tx) -> DropAlert:
     from agents.waiver_scout import add_drop_move, asset_from_player, fetch_players_by_id, first_period_after
     from core.proposal import Proposal
+    from core.timing import roster_deadline
 
     got = fetch_players_by_id(live.league, [tx.player_id]) if tx.player_id else []
     if not got:
@@ -330,6 +334,7 @@ def assess_drop(live: _Live, tx) -> DropAlert:
         return a
     L = live.load()
     a.waiver_rank, a.teams = L.waiver_rank, L.teams
+    a.counts_from = L.win.closes_at if L.win.rosters_locked else None
     today = L.league.scoringPeriodId
     avail = first_period_after(L.league, clears, today) if status == "WAIVERS" and clears else (
         L.periods[0] if L.periods else L.win.target_period)
@@ -341,8 +346,8 @@ def assess_drop(live: _Live, tx) -> DropAlert:
         m = a.move
         waiver = status == "WAIVERS" and a.clears is not None
         from agents.waiver_scout import playable
-        tips = [fa.games[p] for p in L.periods if playable(fa, p, L.now_by_period)]
-        closes = a.clears if waiver else (min(tips) if tips else L.win.closes_at)
+        days = [p for p in L.periods if playable(fa, p, L.now_by_period)]
+        closes = a.clears if waiver else roster_deadline(L.league, days[0], fa.games[days[0]]) if days else L.win.closes_at
         a.proposal = Proposal(
             kind="add_drop",
             move=add_drop_move(fa, m.drop.name, m.drop.player_id, waiver, L.win, closes),
@@ -383,7 +388,7 @@ def assess_trades(league, me, year: int, now: datetime, trades, cache_dir: Path,
                                        standings_table, trade_flags, unrostered_values, week_projection,
                                        weekly_scores)
     from agents.trade_analyst import assess_completed, league_contexts
-    from core.timing import decision_window
+    from core.timing import decision_window, roster_window
 
     win = decision_window(league, now)
     week = week_projection(league, me, year, win, now)
@@ -398,7 +403,7 @@ def assess_trades(league, me, year: int, now: datetime, trades, cache_dir: Path,
     values |= unrostered_values(league, year, week.periods,
                                 {p for tr in trades for _, _, p in tr.moves} - set(values))
     if assess is None:
-        ctx = league_contexts(league, year, win, now)[0]
+        ctx = league_contexts(league, year, roster_window(league, win), now)[0]
         assess = lambda tr: assess_completed(ctx, tr)       # noqa: E731
     by_name = {t.team_name: t for t in league.teams}
     msgs = []

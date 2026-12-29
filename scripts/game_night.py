@@ -24,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agents.orchestrator import mark_posted, nothing_new, post_text, run_tracked, write_report  # noqa: E402
+from agents.orchestrator import Recheck, mark_posted, post_text, recheck, run_tracked, write_report  # noqa: E402
 from core.config import ConfigError, load_config  # noqa: E402
 from core.espn_client import NETWORK_ERRORS, ESPNAuthError, get_league_retry, get_my_team  # noqa: E402
 from core.league_settings import tz_label  # noqa: E402
@@ -50,22 +50,25 @@ def execute(cfg, run: PlannedRun, now: datetime, session: dict, notify: bool, dr
         with tempfile.TemporaryDirectory() as tmp:
             report = run_tracked(league, me, cfg.year, now, Path(tmp), Path(tmp), write=False)
             path = write_report(report, Path(tmp))
-            text = post_text(report, f"**{run.label}**")
+            how = recheck(report, RunState.load()) if run.kind == PRE_LOCK else Recheck(True)
+            text = post_text(report, f"**{run.label}**", how)
             print(text)
+            if not how.post:
+                print("\nWould not be posted: nothing new since the last post.")
             print(f"\nDRY RUN: report rendered ({path.stat().st_size} bytes, discarded); no Discord, no decisions.")
     else:
         report = run_tracked(league, me, cfg.year, now)
         path = write_report(report)
         record_full_run(now)
-        text = post_text(report, f"**{run.label}**")
+        how = recheck(report, RunState.load()) if run.kind == PRE_LOCK else Recheck(True)
+        text = post_text(report, f"**{run.label}**", how)
         print(text)
         print(f"\nWrote {path}")
-        st = RunState.load()
-        if run.kind == PRE_LOCK and nothing_new(report, st.last_posted):
-            print("Discord: not posted (same proposals, warnings and tracked moves as the last post).")
+        if not how.post:
+            print("Discord: not posted (nothing new since the last post).")
         elif notify:
             print(send(text, attach=path if run.kind == POST_FINAL else None)[1])
-            mark_posted(report, datetime.now())
+            mark_posted(report, datetime.now(), how=how)
     print(f"{run.kind} run took {time.monotonic() - t0:.0f}s (window: {report.win.phase}, "
           f"target period {report.win.target_period})")
 

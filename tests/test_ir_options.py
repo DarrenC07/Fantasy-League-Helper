@@ -183,3 +183,40 @@ def test_first_game_after_skips_a_tipped_game():
     x = Asset("x", UT, 30, {56: datetime(2026, 12, 14, 19), 57: datetime(2026, 12, 15, 19)})
     assert _first_game_on_or_after(x, date(2026, 12, 14), datetime(2026, 12, 14, 20))[0] == 57
     assert _first_game_on_or_after(x, date(2026, 12, 14), datetime(2026, 12, 14, 18))[0] == 56
+
+
+# ---------------- rosters lock at the day's first tip, whoever plays in it ----------------
+
+def ir_run(clock, **settings):
+    """The options for a healthy player on IR whose games tip at 22:30, from the live code on the small fake league."""
+    from dataclasses import replace
+
+    from agents.ir_options import run_ir
+    from agents.waiver_scout import Replacement
+    from core import league_settings as ls
+    from core.timing import decision_window, roster_window
+    from tests import fake_league as fl
+    from tests.fake_league import TARGET, at, player
+    ours = [player(5, "Deep Guard", 3, 5), player(6, "Back Guard", 5, 28, "IR")]
+    lg = fl.league(ours, [player(11, "Rival Guard", 2, 25)])
+    for p in ours:
+        p.position, p.avg_points = "PG", None
+        p.stats = {"2027_total": {"avg": {"PTS": p.fp, "MIN": 30.0}, "total": {"GP": 14}}}
+    lg.player_info = lambda **k: []
+    ls.activate(replace(fl.SETTINGS, **settings))
+    now = at(TARGET, clock)
+    win = roster_window(lg, decision_window(lg, now))
+    rep = run_ir(lg, lg.teams[0], 2027, win, now, SimpleNamespace(lowest_active=[], replacement=Replacement()))
+    return next(p for p in rep.proposals if p.move["action"] == "activate_drop").closes_at
+
+
+def test_an_activation_closes_at_the_first_tip_of_the_day_he_plays():
+    from tests.fake_league import TARGET, at
+    assert ir_run("18:00") == at(TARGET, "19:00")
+    assert ir_run("18:00", roster_lock="INDIVIDUAL_GAME") == at(TARGET, "22:30")
+
+
+def test_with_rosters_locked_an_activation_is_for_the_next_game_day():
+    from tests.fake_league import TARGET, at
+    assert ir_run("19:30") == at(TARGET + 1, "19:00")
+    assert ir_run("19:30", roster_lock="INDIVIDUAL_GAME") == at(TARGET, "22:30")

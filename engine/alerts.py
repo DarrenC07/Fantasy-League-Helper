@@ -6,7 +6,7 @@
 from datetime import datetime
 
 from core.league_settings import current
-from core.timing import decision_window
+from core.timing import decision_window, roster_window
 from engine import live, moves, store, trades
 from engine.posts import tidy
 from engine.report import players_in, report_checks
@@ -14,8 +14,9 @@ from engine.report import players_in, report_checks
 
 class Live:
     def __init__(self, league, me, now: datetime):
-        self.now, self.win = now, decision_window(league, now)
-        self.league = live.rosters(league, self.win)[1]         # with the moves made since tonight's first tip
+        lineup_win = decision_window(league, now)
+        self.now, self.win = now, roster_window(league, lineup_win)     # after the first tip: the next game day
+        self.league = live.rosters(league, lineup_win)[1]       # with the moves made since tonight's first tip
         self.me = live.our_team(self.league, me)
         self._models = self._market = None
 
@@ -35,7 +36,8 @@ class Live:
         if not got:
             return DropAlert(tx.team, tx.player, "UNKNOWN", note="ESPN returned no status for him")
         him, status, clears = got[0]
-        a = DropAlert(tx.team, tx.player, status, clears if status == "WAIVERS" else None)
+        a = DropAlert(tx.team, tx.player, status, clears if status == "WAIVERS" else None,
+                      counts_from=self.win.closes_at if self.win.rosters_locked else None)
         if status == "ONTEAM":
             a.verdict = "gone"
             return a

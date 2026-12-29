@@ -136,3 +136,32 @@ def test_a_player_dropped_after_the_last_tip_is_valued_on_tomorrows_roster(world
     a = alerts.Live(world.league, world.league.teams[0], at(TARGET + 1, "00:50")).drop(
         Tx(at(TARGET + 1, "00:45"), "Team B", "DROPPED", "Cut Guard", player_id=21, team_id=20))
     assert a.move.drop.name == "Spare Guard"
+
+
+def test_after_the_first_tip_an_add_is_urgent_but_counts_from_the_next_game_day(world, monkeypatch):  # noqa: F811
+    him, now = player(21, "Cut Guard", 6, 28), at(TARGET, "19:30")
+    world.build(free=[him, *good_pool()[1:]])
+    ls.activate(replace(ls.current(), engine_posts=True))
+    monkeypatch.setattr(waiver_scout, "fetch_players_by_id", lambda lg, ids: [(him, "FREEAGENT", None)])
+    a = alerts.Live(world.league, world.league.teams[0], now).drop(
+        Tx(now, "Team B", "DROPPED", "Cut Guard", player_id=21, team_id=20))
+    assert a.verdict == la.ACT_NOW
+    assert (a.proposal.move["period"], a.proposal.closes_at) == (TARGET + 1, at(TARGET + 1, "19:00"))
+    text = la.drop_text(a)
+    assert "counts from Tue Nov 17" in text and "by Tue 19:00" in text
+
+
+def test_before_the_first_tip_the_alert_gives_that_tip(wire):
+    text = la.drop_text(wire())
+    assert "by Mon 19:00" in text and "counts from" not in text
+
+
+def test_the_older_valuation_uses_the_roster_window_too(world, monkeypatch):  # noqa: F811
+    from agents import adjustments, lineup_optimizer
+    world.build()
+    monkeypatch.setattr(adjustments, "load_cached", lambda now: None)
+    monkeypatch.setattr(waiver_scout, "fetch_pool", lambda lg: [])
+    monkeypatch.setattr(waiver_scout, "roster_assets", lambda me, year: [])
+    monkeypatch.setattr(lineup_optimizer, "healthy_on_ir", lambda me, year: [])
+    live = la._Live(world.league, world.league.teams[0], 2027, at(TARGET, "19:30")).load()
+    assert live.win.target_period == TARGET + 1 and live.periods[0] == TARGET + 1

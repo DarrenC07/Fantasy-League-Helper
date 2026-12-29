@@ -7,6 +7,8 @@ Every agent reads league rules from here instead of hardcoding them:
   (active cap = starters + bench; IR slots are extra);
 - trade deadline (`tradeSettings.deadlineDate`), playoff team count (`scheduleSettings.playoffTeamCount`);
 - acquisition limit (`acquisitionSettings.matchupAcquisitionLimit`, optionally per scoring period);
+- the two locks (`rosterSettings`): `rosterLocktimeType` for adds, drops, IR moves and trades, `lineupLocktimeType` for
+  who starts (core/timing.py says what they mean for a decision);
 - the matchup calendar's inputs (`scheduleSettings.matchupPeriods`, `status.finalScoringPeriod`).
 
 League options ESPN doesn't expose live in an optional, gitignored `league.toml` (see league.example.toml):
@@ -31,6 +33,7 @@ from core.config import ROOT
 
 LOCAL_FILE = ROOT / "league.toml"
 DEFAULT_TZ = "US/Eastern"
+FIRST_TIP_LOCK = "FIRSTGAME_SCORINGPERIOD"     # rosterLocktimeType: everyone, at the day's first tip
 # Slots that are not starting slots: bench, IR, and ESPN's unused placeholders.
 NON_STARTER = {"BE", "IR", "", "Rookie"}
 TZ_LABELS = {"US/Eastern": "ET", "America/New_York": "ET", "US/Central": "CT", "America/Chicago": "CT",
@@ -45,6 +48,8 @@ class LeagueSettings:
     starter_slots: tuple[str, ...] = ()                       # one entry per starting slot, ESPN order
     bench_slots: int = 0
     ir_slots: int = 0
+    roster_lock: str = ""                                     # rosterSettings.rosterLocktimeType
+    lineup_lock: str = ""                                     # rosterSettings.lineupLocktimeType
     trade_deadline: datetime | None = None                    # local time, like every other time here
     trade_review_hours: int = 0                               # tradeSettings.revisionHours
     trade_veto_votes: int = 0                                 # tradeSettings.vetoVotesRequired
@@ -65,6 +70,11 @@ class LeagueSettings:
     def active_cap(self) -> int:
         """Players a team can have outside IR: starters + bench."""
         return len(self.starter_slots) + self.bench_slots
+
+    @property
+    def rosters_lock_at_first_tip(self) -> bool:
+        """After the day's first tip, an add, drop, IR move or trade counts from the next game day only."""
+        return self.roster_lock == FIRST_TIP_LOCK
 
     @property
     def playoff_from(self) -> int | None:
@@ -141,7 +151,8 @@ def from_payload(settings: dict, status: dict | None = None, local: dict | None 
     """Build from ESPN's league `settings` object (mSettings view) and `status` (mStatus), plus league.toml."""
     local = local or {}
     scoring, notes = parse_scoring(settings.get("scoringSettings", {}).get("scoringItems", []))
-    starters, bench, ir = parse_slots(settings.get("rosterSettings", {}).get("lineupSlotCounts", {}))
+    rosters = settings.get("rosterSettings", {})
+    starters, bench, ir = parse_slots(rosters.get("lineupSlotCounts", {}))
     trade = settings.get("tradeSettings", {})
     dl = trade.get("deadlineDate")
     acq = settings.get("acquisitionSettings", {})
@@ -151,6 +162,7 @@ def from_payload(settings: dict, status: dict | None = None, local: dict | None 
     return LeagueSettings(
         name=settings.get("name", ""), size=int(settings.get("size", 0) or 0),
         scoring=scoring, starter_slots=starters, bench_slots=bench, ir_slots=ir,
+        roster_lock=str(rosters.get("rosterLocktimeType") or ""), lineup_lock=str(rosters.get("lineupLocktimeType") or ""),
         trade_deadline=datetime.fromtimestamp(dl / 1000) if dl else None,
         trade_review_hours=int(trade.get("revisionHours", 0) or 0),
         trade_veto_votes=max(0, int(trade.get("vetoVotesRequired", 0) or 0)),

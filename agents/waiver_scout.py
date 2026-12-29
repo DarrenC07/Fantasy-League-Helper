@@ -305,7 +305,8 @@ def per_period_limit(per: float, days: int) -> int:
 def matchup_periods(league, win, now: datetime) -> tuple[list[int], dict[int, datetime], int]:
     """(periods left in this matchup we can still affect, lock time per period, first ROS period).
 
-    Shared by the scout and the IR agent so both value moves over the same days.
+    Shared by the scout and the IR agent so both value moves over the same days. `win` = the window of the roster moves
+    (core.timing.roster_window).
     """
     from datetime import date
 
@@ -445,6 +446,7 @@ def run_scout(league, team, year: int, win, now: datetime, raw_pool=None) -> Sco
     from agents.lineup_optimizer import healthy_on_ir
     from agents.news_monitor import check_lines, latest_injury_line
     from core.proposal import Proposal
+    from core.timing import roster_deadline
 
     used, limit = acquisition_budget(league, team)
     rep = ScoutReport(used, limit, healthy_on_ir(team, year))
@@ -486,13 +488,14 @@ def run_scout(league, team, year: int, win, now: datetime, raw_pool=None) -> Sco
     for m in top:
         fa, dr, fm = m.add, m.drop, rep.form[id(m)]
         drop_id = by_name[dr.name].playerId
-        first_tip = min(fa.games[p] for p in rep.periods if playable(fa, p, rep.now_by_period))
         waiver = fa.status == "WAIVERS" and fa.clears is not None
         checks = []
         for who, pid in (("Add", fa.player_id), ("Drop", drop_id)):
             if pid in info:
                 checks += [f"[{who}] {line}" for line in check_lines(info[pid], year, win.stats_final_through, now)]
         dv = dr.view
+        first = min((p for p in rep.periods if playable(fa, p, rep.now_by_period)), key=lambda p: fa.games[p])
+        first_tip = roster_deadline(league, first, fa.games[first])     # rosters may lock before his own game
         closes = fa.clears if waiver else first_tip
         tz = tz_label()
         adj = adjustments.why(fa.name, dr.name)

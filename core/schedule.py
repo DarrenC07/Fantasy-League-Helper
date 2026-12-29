@@ -115,6 +115,23 @@ def remaining_matchup_periods(league, anchor: date) -> list[int]:
     return list(range(league.scoringPeriodId, end + 1))
 
 
+def matchup_of(league, period: int) -> int:
+    """The matchup a scoring period belongs to (the league's current one when the calendar can't say)."""
+    cal = matchup_calendar(league)
+    hit = next((m for m, ps in cal.periods_by_matchup.items() if period in ps), None) if cal and cal.verified else None
+    return hit or league.currentMatchupPeriod
+
+
+def periods_from(league, period: int, anchor: date) -> list[int]:
+    """Scoring periods from `period` through the end of its matchup. On a matchup's last evening the next game day is the
+    next matchup's: then that one's. `anchor` as in `remaining_matchup_periods`."""
+    left = [p for p in remaining_matchup_periods(league, anchor) if p >= period]
+    if left:
+        return left
+    cal = matchup_calendar(league)
+    return (cal.remaining(matchup_of(league, period), period) if cal and cal.verified else []) or [period]
+
+
 def game_start(player, period: int) -> datetime | None:
     """Local start time of the player's game in that period, or None if no game."""
     g = player.schedule.get(str(period))

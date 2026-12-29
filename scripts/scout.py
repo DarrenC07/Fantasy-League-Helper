@@ -17,7 +17,7 @@ from agents.waiver_scout import run_scout  # noqa: E402
 from core.config import ConfigError, load_config  # noqa: E402
 from core.league_settings import tz_label  # noqa: E402
 from core.espn_client import ESPNAuthError, get_league, get_my_team  # noqa: E402
-from core.timing import decision_window  # noqa: E402
+from core.timing import decision_window, roster_window  # noqa: E402
 
 def engine_report(league, me, win, now) -> None:
     """The engine's moves (engine/moves.py): ROS weight, acquisitions, ranked moves and proposals."""
@@ -60,9 +60,12 @@ def main() -> int:
         return 1
 
     now = datetime.now()
-    win = decision_window(league, now)
+    lineup_win = decision_window(league, now)
+    win = roster_window(league, lineup_win)         # after the day's first tip: the next game day
     print(f"Waiver/streaming scout - {me.team_name} - {now:%a %b %d %H:%M} {tz_label()}")
-    print(win.describe(now))
+    print(lineup_win.describe(now))
+    if win.rosters_locked:
+        print(win.describe(now))
     if "--engine" in sys.argv:
         engine_report(league, me, win, now)
         print("\nNo changes were made. Nothing executes without your explicit approval.")
