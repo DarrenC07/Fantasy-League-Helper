@@ -5,8 +5,13 @@ news on our players and, with the switch on, the newest official injury report: 
 an older one. A starter whose status got worse, to QUESTIONABLE or below, since we last said something about him sets it
 off: one message with the lineup the next re-check would propose (same tags, same id).
 
+ESPN's own tag counts when it gets worse between two polls. A tag that was there before doesn't: ESPN leaves a player's OUT
+from his last game standing (Dec 18 - 27 2026, 75 minutes before the first tip: all five with OUT on ESPN and QUESTIONABLE
+in the news played). A fresh OUT beats an open status in the news or the report; DAY_TO_DAY, which ESPN also gives to
+likely starters, counts only when nothing is reported for his game.
+
 What was said is kept in cache/starter_alerts.json for the day: by each alert, and by each full run once it is posted
-(`remember`), ESPN's own tag included.
+(`remember`: the status that post showed). The tags last seen stay from day to day.
 """
 import json
 from dataclasses import dataclass, field
@@ -19,10 +24,10 @@ from core.schedule import game_start
 from core.timing import decision_window
 from engine import lineup as lineups
 from engine import live, official, store
-from engine.posts import tidy
+from engine.injuries import SEVERITY, severity
+from engine.posts import lineup_move_key, tidy
 
 STATE_FILE = "starter_alerts.json"
-SEVERITY = {"PROBABLE": 1, "QUESTIONABLE": 2, "DOUBTFUL": 3, "OUT": 4, "SUSPENSION": 4, "INJURY_RESERVE": 4}
 ALERT_FROM = SEVERITY["QUESTIONABLE"]
 BETWEEN = official.EVERY - timedelta(seconds=30)        # between two downloads (polls don't start on the second)
 
@@ -31,6 +36,8 @@ BETWEEN = official.EVERY - timedelta(seconds=30)        # between two downloads 
 class StarterAlert:
     text: str
     proposals: list[Proposal] = field(default_factory=list)
+    statuses: list[tuple[int, str, str]] = field(default_factory=list)      # (player id, status, game day) it told
+    key: str | None = None          # its lineup, as a post's signature has it (engine/posts.lineup_move_key)
 
 
 @dataclass
@@ -38,20 +45,41 @@ class State:
     day: str = ""
     known: dict[str, str] = field(default_factory=dict)     # player id -> the status last said (or seen, when harmless)
     asked: str | None = None                                # when a report was last downloaded
+    tags: dict[str, str] = field(default_factory=dict)      # player id -> ESPN's own tag when last seen
+    fell: dict[str, str] = field(default_factory=dict)      # ... the tags that got worse today and still stand
 
     @classmethod
     def load(cls, day: str, cache_dir: Path) -> "State":
         f = cache_dir / STATE_FILE
         st = cls(**json.loads(f.read_text(encoding="utf-8"))) if f.exists() else cls(day)
-        return st if st.day == day else cls(day, asked=st.asked)
+        return st if st.day == day else cls(day, asked=st.asked, tags=st.tags)
+
+    def see(self, tags: dict[int, str], reported: dict) -> None:
+        """ESPN's own tags at this poll. One that got worse since the last poll stands until it changes; one that got better
+        is what we know of him now, unless something is reported."""
+        for player_id, tag in tags.items():
+            pid = str(player_id)
+            before = self.tags.get(pid)
+            if before is not None and severity(tag) > severity(before):
+                self.fell[pid] = tag
+            elif before is not None and tag != before:
+                self.fell.pop(pid, None)
+                if reported.get(player_id) is None:
+                    self.known[pid] = tag
+            self.tags[pid] = tag
+
+    def status(self, player_id: int, reported: tuple[str, str] | None) -> tuple[str, str] | None:
+        """(his status for today's game, where it comes from): what is reported, or ESPN's tag when that is the news."""
+        tag = self.fell.get(str(player_id))
+        if tag is None or severity(tag) <= severity(reported[0] if reported else None):
+            return reported
+        if reported is None:
+            return tag, "ESPN's tag"
+        return (tag, f"ESPN's tag; the {reported[1]} still says {reported[0]}") if severity(tag) == SEVERITY["OUT"] else reported
 
     def save(self, cache_dir: Path) -> None:
         cache_dir.mkdir(parents=True, exist_ok=True)
         (cache_dir / STATE_FILE).write_text(json.dumps(self.__dict__, indent=1), encoding="utf-8")
-
-
-def severity(tag: str | None) -> int:
-    return SEVERITY.get(tag or "", 0)
 
 
 def ahead(league, me, win, now: datetime) -> list:
@@ -79,7 +107,9 @@ def check(league, me, now: datetime, cache_dir: Path, refresh=None) -> StarterAl
         for p in filter(None, problems):
             print(f"{now:%H:%M} starters: {p}")
         inj = live.stored(con, now, win.target_slate.first_tip, s.official_report)
-        said = {p.playerId: inj.status(p.playerId, day) for p in ours}
+        reported = {p.playerId: inj.status(p.playerId, day) for p in ours}
+        st.see({p.playerId: p.injuryStatus or "ACTIVE" for p in ours}, reported)
+        said = {pid: st.status(pid, hit) for pid, hit in reported.items()}
 
         def worse(team) -> list:
             starting = set(s.starter_slots)
@@ -92,10 +122,17 @@ def check(league, me, now: datetime, cache_dir: Path, refresh=None) -> StarterAl
         out = None
         if hurt:
             try:
-                plan, failed = lineups.plan_live(con, league, me, win, now, news=inj.tonight(day), **live.models(con, win)[0]), None
+                news = inj.tonight(day)
+                for pid, hit in said.items():
+                    if hit and hit != reported[pid] and severity(hit[0]) == SEVERITY["OUT"]:
+                        news[pid] = "OUT"
+                plan, failed = lineups.plan_live(con, league, me, win, now, news=news, **live.models(con, win)[0]), None
             except Exception as e:  # noqa: BLE001 - that he is out matters most
                 plan, failed = None, type(e).__name__
             out = message(hurt, said, st, plan, failed, inj.early, win)
+            out.statuses = [(p.playerId, said[p.playerId][0], day) for p in hurt]
+            if out.proposals:
+                out.key = lineup_move_key(plan.cands, out.proposals[0].move)
     st.known |= {str(pid): hit[0] for pid, hit in said.items() if hit}
     st.save(cache_dir)
     return out
@@ -113,7 +150,7 @@ def message(hurt: list, said: dict, st: State, plan, failed: str | None, early: 
     for p in hurt:
         tag, source = said[p.playerId]
         was = st.known.get(str(p.playerId))
-        lines.append(f"!! **Starter alert**: {p.name} is {tag} ({source}{f'; was {was}' if was else ''}). "
+        lines.append(f"!! **Starter alert**: {p.name} is {tag} ({source}{f'; was {was}' if severity(was) and was not in source else ''}). "
                      f"His game tips {game_start(p, win.target_period):%a %H:%M}." + (" Early: this can still change." if early else ""))
     if plan is None:
         return StarterAlert(tidy("\n".join(lines + [f"The lineup couldn't be worked out ({failed}): pick a replacement yourself."])))
@@ -136,12 +173,12 @@ def message(hurt: list, said: dict, st: State, plan, failed: str | None, early: 
 
 
 def remember(r, cache_dir: Path) -> None:
-    """The statuses a posted full run (engine/report.EngineReport) was built on: the alerts don't repeat them."""
+    """The statuses a posted full run (engine/report.EngineReport) showed: the alerts don't repeat them. ESPN's own tag is one
+    only where nothing is reported (engine/posts.day_statuses)."""
     st = State.load(r.lineup.day, cache_dir)
     tags = {a.player_id: a.tag for a in r.moves.board.roster}
     for c in r.lineup.cands:
         hit = r.injuries.status(c.player_id, r.lineup.day)
-        worst = max((hit[0] if hit else None, tags.get(c.player_id)), key=severity)
-        if worst:
-            st.known[str(c.player_id)] = worst
+        if tag := hit[0] if hit else tags.get(c.player_id):
+            st.known[str(c.player_id)] = tag
     st.save(cache_dir)

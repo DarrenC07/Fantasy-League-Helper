@@ -287,3 +287,81 @@ def test_the_older_agents_plan_roster_moves_for_the_next_game_day_too(world, mon
     r = orch.run_agents(world.league, world.league.teams[0], 2027, at(TARGET, "19:30"))
     assert seen == {"lineup": TARGET, "week": TARGET, "scout": TARGET + 1, "ir": TARGET + 1, "contexts": TARGET + 1, "trades": TARGET + 1}
     assert r.roster_win.rosters_locked and r.win.phase == "games_live"
+
+
+# ---------------- a lineup the starter alert has posted ----------------
+
+EVENING = at(TARGET, "20:15")           # rosters are locked, Third Guard tips at 21:00
+
+
+@pytest.fixture
+def ruled_out(scripts):
+    """A re-check with nothing to post, then an alert: Third Guard is out, start Bench Guard."""
+    from engine import starters
+    scripts.world.build().rows = []
+    scripts.session.update(league=scripts.world.league, me=scripts.world.league.teams[0])
+    ls.activate(replace(ls.current(), engine_posts=True, official_report=True, absence_curve=True))
+    scripts.run(PRE_LOCK, NOW)
+    scripts.world.rows = [(3, "Third Guard", "OUT")]
+    a = starters.check(scripts.world.league, scripts.world.league.teams[0], at(TARGET, "19:20"), scripts.cache)
+    assert "Third Guard is OUT" in a.text and scripts.sent == []
+    orch.mark_alerted(a, at(TARGET, "19:20"), scripts.cache)
+    return scripts
+
+
+def test_the_next_recheck_does_not_post_the_alerts_lineup_again(ruled_out):
+    ruled_out.run(PRE_LOCK, EVENING)
+    assert ruled_out.sent == []
+    ruled_out.world.rows = [(3, "Third Guard", "OUT"), (5, "Bench Guard", "OUT")]       # another lineup is news
+    ruled_out.run(PRE_LOCK, EVENING + timedelta(minutes=20))
+    assert len(ruled_out.sent) == 1
+
+
+def set_lineup(w, **slots):
+    for p in w.world.league.teams[0].roster:
+        p.lineupSlot = slots.get(p.name.split()[0], p.lineupSlot)
+
+
+def test_a_lineup_i_have_set_is_no_news(ruled_out):
+    set_lineup(ruled_out, Third="BE", Bench="UT")
+    ruled_out.run(PRE_LOCK, EVENING)
+    assert ruled_out.sent == []
+
+
+def test_a_lineup_that_is_off_again_is_news(ruled_out):
+    ruled_out.world.rows = [(3, "Third Guard", "AVAILABLE")]
+    ruled_out.run(PRE_LOCK, EVENING)
+    assert len(ruled_out.sent) == 1
+
+
+def test_a_posted_lineup_i_have_set_is_no_news_before_the_first_tip_either(scripts):
+    scripts.world.build().rows = [(3, "Third Guard", "OUT")]
+    scripts.session.update(league=scripts.world.league, me=scripts.world.league.teams[0])
+    ls.activate(replace(ls.current(), engine_posts=True, official_report=True, absence_curve=True))
+    scripts.run(PRE_LOCK, NOW)
+    set_lineup(scripts, Third="BE", Bench="UT")
+    scripts.run(PRE_LOCK, NOW + timedelta(minutes=20))
+    assert len(scripts.sent) == 1 and "Lineup" in scripts.sent[0][0]
+
+
+def test_a_rerun_after_a_status_change_is_posted_only_with_something_new(ruled_out):
+    def rerun(note):
+        game_night.execute(NS(year=2027), PlannedRun(RECOMPUTE, EVENING, EVENING, TARGET, (EVENING,), note=note), EVENING,
+                           ruled_out.session, True, False)
+    rerun("Third Guard ACTIVE -> OUT")
+    assert ruled_out.sent == []
+    rerun("")                                                           # after a move of mine
+    assert len(ruled_out.sent) == 1
+
+
+def test_the_alert_script_remembers_what_it_posted(scripts, monkeypatch):
+    from agents.live_alerts import PollResult
+    from engine.starters import StarterAlert
+    alert, got = StarterAlert("!! **Starter alert**"), []
+    monkeypatch.setattr(alerts, "poll", lambda *a, **k: PollResult(messages=["!! **Starter alert**"], starter=alert))
+    monkeypatch.setattr(alerts, "track", lambda *a, **k: None)
+    monkeypatch.setattr(alerts, "mark_alerted", lambda a, now: got.append(a))
+    quiet = NS(ready=lambda now: True, ok=lambda now: False, save=lambda: None)
+    for notify in (False, True):
+        alerts.run_once(NS(year=2027), quiet, notify, True, {"league": 1, "me": 1, "at": __import__("datetime").datetime.now()})
+    assert got == [alert]

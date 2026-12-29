@@ -173,6 +173,7 @@ class RunState:
     last_posted: list[str] = field(default_factory=list)    # signature of the last run posted to Discord
     lineup_until: str | None = None                         # ...and when the lineup it proposed closes (iso)
     last_call: int = 0                                      # the period whose last call for roster moves is out
+    lineup_moves: list = field(default_factory=list)        # [player, starts?] of the lineup last posted, by a run or an alert
 
     @classmethod
     def load(cls, cache_dir: Path = CACHE) -> "RunState":

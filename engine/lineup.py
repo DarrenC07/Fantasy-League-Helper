@@ -268,6 +268,49 @@ def final_day(period_day: dict[int, str], final_through: int, day: str) -> str:
     return min(before, max((d for p, d in period_day.items() if p <= final_through), default=before))
 
 
+@dataclass
+class LiveState:
+    """What `day_outlook` reads about players as ESPN shows them now: tags, NBA teams, the latest recorded return dates, and
+    the stats up to the cut-off."""
+    hist: History
+    season: int
+    day: str                                # the first day to be decided
+    days: dict[int, str]                    # period -> date
+    view: View
+    tags: dict[int, str]
+    returns: dict[int, str]
+    teams: dict[int, int]
+    cleared: set[int]
+    tag_date: str | None                    # the day ESPN's tags are about: its current scoring period
+
+    @classmethod
+    def load(cls, con, hist: History, league, players: list, period: int, final_through: int) -> "LiveState":
+        """`period` = the first day to be decided; `final_through` = the last period whose stats are final."""
+        season = max(hist.seasons)
+        days = dict(con.execute("SELECT period, date FROM periods WHERE season = ?", (season,)).fetchall())
+        returns = {}
+        snap = con.execute("SELECT snap_id FROM snapshots WHERE season = ? AND kind IN ('pre_lock', 'post_final') "
+                           "ORDER BY taken_at DESC LIMIT 1", (season,)).fetchone()
+        if snap:
+            returns = {r[0]: r[1][:10] for r in con.execute(
+                "SELECT player_id, expected_return FROM player_status WHERE snap_id = ? AND expected_return IS NOT NULL",
+                (snap[0],))}
+        tags = {p.playerId: (p.injuryStatus or "ACTIVE") for p in players}
+        since = (datetime.fromisoformat(days[period]) - timedelta(days=14)).isoformat()
+        hurt = {r[0] for r in con.execute("SELECT DISTINCT player_id FROM status_events WHERE at >= ? AND new_status "
+                                          "IS NOT NULL AND new_status NOT IN ('ACTIVE', '')", (since,))}
+        return cls(hist, season, days[period], days, hist.view(final_day(days, final_through, days[period])), tags, returns,
+                   {p.playerId: t for p in players if (t := _pro_team_id(p))},
+                   {pid for pid, tag in tags.items() if tag == "ACTIVE" and pid in hurt}, days.get(league.scoringPeriodId))
+
+    def outlooks(self, model: Model, table: StreakTable, period: int, news: dict[int, str] | None = None,
+                 returns: dict[int, str] | None = None) -> dict[int, Outlook]:
+        """`news` = the reported statuses for that day's games; `returns` = return dates to go by where ESPN gives none."""
+        day = self.days[period]
+        return day_outlook(self.hist, self.view, model, table, list(self.tags), self.season, day, period, self.tags,
+                           {**(returns or {}), **self.returns}, self.teams, self.tag_date or day, self.cleared, news=news)
+
+
 def plan_live(con, league, team, win, now: datetime, hist: History | None = None, model: Model | None = None,
               table: StreakTable | None = None, floor_w: float = FLOOR_W, news: dict[int, str] | None = None) -> LineupPlan:
     """The engine's lineup for `win.target_period` (core.timing.decision_window), from the store's history (stats
@@ -278,31 +321,13 @@ def plan_live(con, league, team, win, now: datetime, hist: History | None = None
     from engine.projection import Projection
 
     hist = hist or History.load(con, current().scoring)
-    season = max(hist.seasons)
-    pday = dict(con.execute("SELECT period, date FROM periods WHERE season = ?", (season,)).fetchall())
-    day = pday[win.target_period]
-    view = hist.view(final_day(pday, win.stats_final_through, day))
-    model = model or warm(Projection(), hist, view.through)
-    table = table or StreakTable.fit(hist, tuple(s for s in hist.seasons if s < season))
     active = [p for p in team.roster if p.lineupSlot != "IR"]
-    returns = {}
-    snap = con.execute("SELECT snap_id FROM snapshots WHERE season = ? AND kind IN ('pre_lock', 'post_final') "
-                       "ORDER BY taken_at DESC LIMIT 1", (season,)).fetchone()
-    if snap:
-        returns = {r[0]: r[1][:10] for r in con.execute(
-            "SELECT player_id, expected_return FROM player_status WHERE snap_id = ? AND expected_return IS NOT NULL",
-            (snap[0],))}
-    tags = {p.playerId: (p.injuryStatus or "ACTIVE") for p in active}
-    since = (datetime.fromisoformat(day) - timedelta(days=14)).isoformat()
-    hurt = {r[0] for r in con.execute("SELECT DISTINCT player_id FROM status_events WHERE at >= ? AND new_status "
-                                      "IS NOT NULL AND new_status NOT IN ('ACTIVE', '')", (since,))}
-    cleared = {pid for pid, tag in tags.items() if tag == "ACTIVE" and pid in hurt}
-    teams = {p.playerId: _pro_team_id(p) for p in active}
+    st = LiveState.load(con, hist, league, active, win.target_period, win.stats_final_through)
+    day, view = st.day, st.view
+    model = model or warm(Projection(), hist, view.through)
+    table = table or StreakTable.fit(hist, tuple(s for s in hist.seasons if s < st.season))
     today = league.scoringPeriodId
-    tag_date = con.execute("SELECT date FROM periods WHERE season = ? AND period = ?", (season, today)).fetchone()
-    outlooks = day_outlook(hist, view, model, table, [p.playerId for p in active], season, day, win.target_period,
-                           tags, returns, {k: v for k, v in teams.items() if v}, tag_date[0] if tag_date else day,
-                           cleared, news=news)
+    outlooks = st.outlooks(model, table, win.target_period, news)
     slots = list(current().starter_slots)
     starting = set(slots)
     tips = {p.playerId: game_start(p, win.target_period) for p in active}

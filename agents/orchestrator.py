@@ -284,20 +284,23 @@ class Recheck:
     lineup_only: bool = False       # rosters are locked: only the lineup can still change tonight
 
 
-def recheck(r, st) -> Recheck:
+def recheck(r, st, last_call: bool = True) -> Recheck:
     """`st` = core.run_schedule.RunState. A re-check with nothing new isn't posted, except the day's first one while an add,
     drop or IR move we propose is open: rosters lock at the day's first tip. After it, only the lineup is news (a move of
-    ours that this run found gets the whole post)."""
+    ours that this run found gets the whole post). `last_call` = False: this run isn't one of the day's re-checks."""
     if not is_engine(r):
         return Recheck(not nothing_new(r, st.last_posted))
     from engine import posts
+    last = st.last_posted
+    if posts.lineup_set(r, st.lineup_moves):        # the lineup of the last post is on ESPN: it is gone because it was made
+        last = [x for x in last if x not in posts.lineup_key(last)]
     ours = r.tracking is not None and any(e["decision"] in ("taken", "cancelled") for e in r.tracking.entries)
     if r.rosters_locked and not ours:
         until = datetime.fromisoformat(st.lineup_until) if st.lineup_until else None
-        return Recheck(posts.lineup_news(r, st.last_posted, until), lineup_only=True)
-    last_call = (current().rosters_lock_at_first_tip and r.win.phase == "before_lock" and st.last_call != r.win.target_period
+        return Recheck(posts.lineup_news(r, last, until), lineup_only=True)
+    last_call = (last_call and current().rosters_lock_at_first_tip and r.win.phase == "before_lock" and st.last_call != r.win.target_period
                  and any(p.kind in posts.ROSTER_KINDS for p in r.actions))
-    return Recheck(last_call or not nothing_new(r, st.last_posted), last_call)
+    return Recheck(last_call or not nothing_new(r, last), last_call)
 
 
 def rosters_locked(r) -> bool:
@@ -382,7 +385,7 @@ def summary_text(r: DailyReport) -> str:
 
 
 def mark_posted(r, now: datetime, cache_dir: Path | None = None, how: Recheck = Recheck(True)) -> None:
-    """After a post: its signature for the next re-check, and (engine) the statuses it told for the starter alerts."""
+    """After a post: its signature for the next re-check, and (engine) the statuses and the news it told, for the alerts."""
     from core.run_schedule import RunState
     cache_dir = cache_dir or CACHE
     st = RunState.load(cache_dir)
@@ -391,6 +394,7 @@ def mark_posted(r, now: datetime, cache_dir: Path | None = None, how: Recheck = 
         from engine import posts
         lineup = next((p for p in r.actions if p.kind == "lineup"), None)
         st.lineup_until = lineup.closes_at.isoformat() if lineup is not None and lineup.closes_at else None
+        st.lineup_moves = posts.lineup_moves(lineup.move) if lineup is not None else []
         if how.lineup_only:                         # the roster moves in the last post are still the last word on them
             said = posts.lineup_key(said) + [x for x in st.last_posted if x not in posts.lineup_key(st.last_posted)]
         if how.last_call:
@@ -398,8 +402,25 @@ def mark_posted(r, now: datetime, cache_dir: Path | None = None, how: Recheck = 
     st.last_posted = said
     st.save(now, cache_dir)
     if engine:
-        from engine import starters
+        from engine import digest, starters
         starters.remember(r, cache_dir)
+        if current().engine_sections:
+            digest.remember([(pid, tag, r.lineup.day) for pid, _, tag, _ in posts.day_statuses(r)], now, cache_dir,
+                            [(e.player.pid, e.item) for e in posts.shown_news(r, post_text(r, how=how))])
+
+
+def mark_alerted(alert, now: datetime, cache_dir: Path | None = None) -> None:
+    """After a starter alert (engine/starters.StarterAlert) went out: its lineup is posted, the next re-check needn't."""
+    from core.run_schedule import RunState
+    from engine import posts
+    if not alert.key:
+        return
+    cache_dir, (p,) = cache_dir or CACHE, alert.proposals
+    st = RunState.load(cache_dir)
+    st.last_posted = [alert.key] + [x for x in st.last_posted if x not in posts.lineup_key(st.last_posted)]
+    st.lineup_until = p.closes_at.isoformat() if p.closes_at else None
+    st.lineup_moves = posts.lineup_moves(p.move)
+    st.save(now, cache_dir)
 
 
 def nothing_new(r, last: list[str]) -> bool:

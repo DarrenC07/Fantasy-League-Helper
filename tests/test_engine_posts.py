@@ -175,14 +175,18 @@ def test_a_failed_source_and_an_uncounted_status_are_in_the_post(world):  # noqa
     assert any("official injury report" in x for x in posts.post_text(down).splitlines())
 
 
+def news_entry(line, pid=1):
+    return NS(line=lambda: line, said=False, player=NS(pid=pid), item=NS(tag=None, day=None))
+
+
 def test_news_lines_name_the_player(world):  # noqa: F811
     world.build()
     r = world.run()
-    entry = NS(line=lambda: "[OUT] **Star Guard**: Won't return Sunday (RotoWire)")
-    r.news = NS(changes=[], mismatches=[], status=[{"pid": 2, "text": "Big Center: status ACTIVE -> OUT", "at": "2026-11-16T17:00"}],
+    entry = news_entry("[OUT] **Star Guard**: Won't return Sunday (RotoWire)")
+    r.news = NS(changes=[], mismatches=[], status=[{"pid": 2, "kind": "status", "text": "Big Center: status ACTIVE -> OUT", "at": "2026-11-16T17:00"}],
                 groups={1: "ours", 2: "ours"}, urgent=lambda: [entry])
     lines = [x for x in posts.post_text(r).splitlines() if x.startswith("- News")]
-    assert len(lines) == 2 and "Big Center" in lines[0] and "Star Guard" in lines[1]
+    assert len(lines) == 2 and "Star Guard" in lines[0] and "Big Center" in lines[1]
 
 
 def test_a_flagged_trade_elsewhere_is_the_last_line_and_the_first_to_go(world):  # noqa: F811
@@ -199,8 +203,8 @@ def test_a_long_post_is_cut_from_the_end_never_from_the_top(world):  # noqa: F81
     world.build(roster, good_pool()).rows = [(3, "Third Guard von Langenname-Hohenstein", "OUT")]
     r = world.run()
     r.notes = [f"Source {i} failed (ConnectionError)." for i in range(2)]
-    entry = NS(line=lambda: "**Star Guard**: " + "x" * 260)
-    r.news = NS(changes=[], mismatches=[], status=[], groups={}, urgent=lambda: [entry] * 6)
+    r.news = NS(changes=[], mismatches=[], status=[], groups={},
+                urgent=lambda: [news_entry("**Star Guard**: " + "x" * 260, i) for i in range(6)])
     r.actions[0].checks.append("y" * 100)
     text = posts.post_text(r, HEAD)
     assert len(text) <= 2000 and text.startswith(HEAD)
@@ -292,7 +296,7 @@ def test_the_last_call_says_what_locks_and_when(world):  # noqa: F811
 def test_a_later_recheck_is_about_the_lineup_only(world):  # noqa: F811
     world.build(ir_roster(), star_pool()).rows = [(3, "Third Guard", "OUT")]
     r = world.run(at(TARGET, "20:15"))
-    r.news = NS(changes=[], mismatches=[], status=[], groups={}, urgent=lambda: [NS(line=lambda: "**Star Guard**: x")])
+    r.news = NS(changes=[], mismatches=[], status=[], groups={}, urgent=lambda: [news_entry("**Star Guard**: x")])
     text = posts.post_text(r, HEAD, lineup_only=True)
     assert r.actions[0].kind == "lineup" and r.actions[0].id in text and "Third Guard OUT (official report)" in text
     for p in r.actions[1:]:

@@ -14,6 +14,8 @@ from engine.news_tags import NEWS_RATE, NewsTags
 from engine.official import OfficialTags
 
 FINAL = frozenset({"OUT", "AVAILABLE"})
+# How bad a status is, whoever says it: reports and news use the first four, ESPN's own tag DAY_TO_DAY and the last ones.
+SEVERITY = {"PROBABLE": 1, "QUESTIONABLE": 2, "DAY_TO_DAY": 2, "DOUBTFUL": 3, "OUT": 4, "SUSPENSION": 4, "INJURY_RESERVE": 4}
 # (status, FP/G tier: 0 = under 15, 1 = 15+) -> share who played, read 45 minutes before the day's first tip, Oct 20 -
 # Dec 27 2026 (scripts/fit_availability.py). n = 266, 106, 315, 87; PROBABLE is one rate for both tiers (n = 88: no split
 # could be tested). OUT was 4 of 1,678 and stays 0; DOUBTFUL has 35 games, too few, and keeps NEWS_RATE.
@@ -23,6 +25,10 @@ RATES: dict[tuple[str, int], float] = {
 # (tier, team games missed so far: at least) -> share who played, of the players their team's list leaves out
 # (n = 5,261, 92, 2,785, 794, 467): a fringe player sits healthy, and the longer he has sat the likelier he sits again.
 UNLISTED: dict[tuple[int, int], float] = {(1, 0): 0.99, (1, 1): 0.62, (0, 0): 0.80, (0, 1): 0.50, (0, 3): 0.33}
+
+
+def severity(tag: str | None) -> int:
+    return SEVERITY.get(tag or "", 0)
 
 
 def play_rate(status: str, tier: int, streak: int) -> float:

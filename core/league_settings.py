@@ -14,7 +14,7 @@ Every agent reads league rules from here instead of hardcoding them:
 League options ESPN doesn't expose live in an optional, gitignored `league.toml` (see league.example.toml):
 - `weekly_top_n_bonus`: a league point for finishing in the top N of weekly points (0 = off, the default);
 - `timezone`: the zone report times are shown in and the alert hours use (default US/Eastern);
-- `engine_posts`, `official_report`, `absence_curve`: the switches of the rebuilt engine's posts (engine/report.py),
+- `engine_posts`, `official_report`, `absence_curve`, `engine_sections`: the switches of the rebuilt engine's posts (engine/report.py),
   all off by default. Only a real `true` turns one on.
 
 `activate()` makes one LeagueSettings the run's current settings (`current()`). Pure helpers such as
@@ -64,6 +64,7 @@ class LeagueSettings:
     engine_posts: bool = False                                # league.toml: reports and posts from the engine
     official_report: bool = False                             # league.toml: its lineups and alerts read the NBA's report
     absence_curve: bool = False                               # league.toml: its P(plays) for days ahead uses the curve
+    engine_sections: bool = False                             # league.toml: matchup score, news and league section from it too
     notes: tuple[str, ...] = ()                               # anything read but not modelled
 
     @property
@@ -174,7 +175,7 @@ def from_payload(settings: dict, status: dict | None = None, local: dict | None 
         final_period=int(final) if final else None,
         top_n_bonus=int(local.get("weekly_top_n_bonus", 0) or 0),
         timezone=str(local.get("timezone", DEFAULT_TZ)),
-        **{name: local.get(name) is True for name in ("engine_posts", "official_report", "absence_curve")},
+        **{name: local.get(name) is True for name in ("engine_posts", "official_report", "absence_curve", "engine_sections")},
         notes=tuple(notes))
 
 

@@ -508,8 +508,9 @@ def schedule_lines(league) -> list[str]:
 
 
 def run_watch(league, me, year: int, now: datetime, week: WeekProjection | None = None,
-              assess=None) -> WatchReport:
-    """`assess(trade) -> {team: Side} | None`: the trade analyst's valuation (see trade_flags)."""
+              assess=None, values=None) -> WatchReport:
+    """`assess(trade) -> {team: Side} | None`: the trade analyst's valuation (see trade_flags). `values(names) -> {name:
+    PlayerValue}` of the rostered players and of `names` (engine/week.Race.values); None: the older projection."""
     raw = league.espn_request.league_get(params={"view": "mMatchup"}).get("schedule", [])
     table = standings_table(league.teams, weekly_scores(raw, league.currentMatchupPeriod))
     rep = WatchReport(table, me.team_name, schedule_lines=schedule_lines(league))
@@ -520,11 +521,14 @@ def run_watch(league, me, year: int, now: datetime, week: WeekProjection | None 
     rep.recent = [t for t in txs if t.when >= cutoff and t.team != me.team_name and t.action != "TRADED"]
 
     recent_trades = [tr for tr in all_trades if tr.when >= cutoff]
-    periods = week.periods if week else []
-    values = player_values(league, year, periods, league.scoringPeriodId)
+    periods, traded = week.periods if week else [], {p for tr in recent_trades for _, _, p in tr.moves}
+    if values is not None:
+        values = values(traded)
+    else:
+        values = player_values(league, year, periods, league.scoringPeriodId)
+        if traded:
+            values |= unrostered_values(league, year, periods, traded - set(values))
     if recent_trades:
-        values |= unrostered_values(league, year, periods, {p for tr in recent_trades for _, _, p in tr.moves}
-                                    - set(values))
         ranks = {r.team: i for i, r in enumerate(table, 1)}
         by_name = {t.team_name: t for t in league.teams}
         start = matchup_start(league)

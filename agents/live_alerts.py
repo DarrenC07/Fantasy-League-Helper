@@ -215,19 +215,20 @@ def drop_text(a: DropAlert) -> str:
 
 # ---------------- top-5 race (projected matchup totals) ----------------
 
-def save_week_totals(week, now: datetime, cache_dir: Path = CACHE) -> None:
+def save_week_totals(week, now: datetime, cache_dir: Path = CACHE, by: str | None = None) -> None:
+    """`by` = whose projection it is ("engine", None = the older one): two of them can't be compared."""
     cache_dir.mkdir(parents=True, exist_ok=True)
-    data = {"matchup": week.matchup, "saved": now.isoformat(timespec="seconds"), "me": week.me.team_name,
+    data = {"matchup": week.matchup, "by": by, "saved": now.isoformat(timespec="seconds"), "me": week.me.team_name,
             "totals": {t.team_name: round(now_pts + rest, 1) for t, now_pts, rest in week.ranked}}
     (cache_dir / TOTALS_FILE).write_text(json.dumps(data, indent=1), encoding="utf-8")
 
 
-def load_week_totals(matchup: int, cache_dir: Path = CACHE) -> dict | None:
+def load_week_totals(matchup: int, cache_dir: Path = CACHE, by: str | None = None) -> dict | None:
     f = cache_dir / TOTALS_FILE
     if not f.exists():
         return None
     d = json.loads(f.read_text(encoding="utf-8"))
-    return d if d.get("matchup") == matchup else None
+    return d if d.get("matchup") == matchup and d.get("by") == by else None
 
 
 def race(totals: dict[str, float], team: str, top_n: int | None = None) -> tuple[int, float]:
@@ -285,6 +286,7 @@ class PollResult:
     messages: list[str] = field(default_factory=list)   # one Discord message each
     proposals: list = field(default_factory=list)
     rerun: str | None = None       # a re-run was requested (our player's status changed)
+    starter: object | None = None  # engine/starters.StarterAlert among the messages (agents/orchestrator.mark_alerted)
 
 
 class _Live:
@@ -381,9 +383,8 @@ def drop_checks(L: "_Live", add_id: int | None, drop_id: int | None) -> list[str
     return out or ["No game log/news returned. Run scripts/player_check.py before acting."]
 
 
-def assess_trades(league, me, year: int, now: datetime, trades, cache_dir: Path, assess=None) -> list[str]:
-    """Watcher flags + top-5 race effect for new trades. `assess(trade)` -> both sides' value (engine/alerts.Live.assess);
-    None: the older trade analyst."""
+def assess_trades(league, me, year: int, now: datetime, trades, cache_dir: Path, engine=None) -> list[str]:
+    """Watcher flags + top-5 race effect for new trades, valued by `engine` (engine/alerts.Live); None: the older agents."""
     from agents.league_watcher import (fetch_transactions, group_trades, matchup_start, player_values,
                                        standings_table, trade_flags, unrostered_values, week_projection,
                                        weekly_scores)
@@ -391,18 +392,25 @@ def assess_trades(league, me, year: int, now: datetime, trades, cache_dir: Path,
     from core.timing import decision_window, roster_window
 
     win = decision_window(league, now)
-    week = week_projection(league, me, year, win, now)
-    before = load_week_totals(week.matchup, cache_dir)
+    race = engine.race() if engine is not None and current().engine_sections else None
+    by = "engine" if race is not None else None
+    week = race.projection if race is not None else week_projection(league, me, year, win, now)
+    before = load_week_totals(week.matchup, cache_dir, by)
     after = {t.team_name: now_pts + rest for t, now_pts, rest in week.ranked}
     raw = league.espn_request.league_get(params={"view": "mMatchup"}).get("schedule", [])
     table = standings_table(league.teams, weekly_scores(raw, league.currentMatchupPeriod))
     ranks = {r.team: i for i, r in enumerate(table, 1)}
     txs = fetch_transactions(league, size=50)
     all_trades = group_trades(fetch_transactions(league, size=100, types=(244,)))
-    values = player_values(league, year, week.periods, league.scoringPeriodId)
-    values |= unrostered_values(league, year, week.periods,
-                                {p for tr in trades for _, _, p in tr.moves} - set(values))
-    if assess is None:
+    traded = {p for tr in trades for _, _, p in tr.moves}
+    if race is not None:
+        values = race.values(traded)
+    else:
+        values = player_values(league, year, week.periods, league.scoringPeriodId)
+        values |= unrostered_values(league, year, week.periods, traded - set(values))
+    if engine is not None:
+        assess = engine.assess
+    else:
         ctx = league_contexts(league, year, roster_window(league, win), now)[0]
         assess = lambda tr: assess_completed(ctx, tr)       # noqa: E731
     by_name = {t.team_name: t for t in league.teams}
@@ -414,28 +422,48 @@ def assess_trades(league, me, year: int, now: datetime, trades, cache_dir: Path,
         lines += [f"!! {f}" for f in fl] or ["Watcher: nothing flagged."]
         lines += top5_lines(before and before["totals"], after, me.team_name, tr.teams)
         msgs.append("\n".join(lines))
-    save_week_totals(week, now, cache_dir)
+    save_week_totals(week, now, cache_dir, by)
     return msgs
 
 
-def poll_news(league, me, now: datetime, cache_dir: Path = CACHE) -> tuple[str | None, str | None]:
-    """Urgent news + team changes for us and our opponent (web feeds only: ESPN's news costs one
-    request per player, too many for a 5-min poll; the morning report covers it).
+def poll_news(league, me, now: datetime, cache_dir: Path = CACHE, told=()) -> tuple[str | None, str | None]:
+    """Urgent news + team changes for us and our opponent. Fetches the web feeds only: ESPN's news costs one request per
+    player, too many for a 5-min poll; the engine's digest (engine/digest.py) also reads what the runs and the starter check
+    have stored of it, the older one is its fallback. `told` = (player id, status, game day) this poll's starter alert says.
     Returns (Discord message, re-run reason): our players' status changes ask for a re-run (news_digest.status_actions)."""
     from agents import web_news
     from agents.news_digest import alert_text, opponent, run_news, status_actions
     web_news.activate(now, cache_dir=cache_dir)
-    d = run_news(league, me, opponent(league, me, cache_dir), [], now, "alerts", cache_dir, espn_news=False)
+    d, opp = None, opponent(league, me, cache_dir)
+    if current().engine_posts and current().engine_sections:
+        try:
+            d, msg = _engine_news(league, me, opp, now, cache_dir, told)
+        except Exception as e:  # noqa: BLE001 - the news must still go out
+            print(f"{now:%H:%M} the engine's news digest failed ({type(e).__name__}): the older one takes over")
+            traceback.print_exc()
+    engine = d is not None
+    if not engine:
+        d = run_news(league, me, opp, [], now, "alerts", cache_dir, espn_news=False)
+        msg = alert_text(d)
     for e in d.errors:
         print(f"{now:%H:%M} {e}")
     if d.seeded:
         print(f"{now:%H:%M} news: first run, recorded the current items, nothing posted.")
     ir_ids = {p.playerId for p in me.roster if p.lineupSlot == "IR"}
-    loud, reason = status_actions(d.status, d.groups, ir_ids, current().ir_slots)
-    msg = alert_text(d)
+    loud, reason = status_actions(d.status, d.groups, ir_ids, current().ir_slots, engine)
     if loud:
         msg = "\n".join(loud) + ("\n" + msg if msg else "")
     return msg, reason
+
+
+def _engine_news(league, me, opp, now: datetime, cache_dir: Path, told):
+    from core.schedule import period_date
+    from core.timing import decision_window
+    from engine import digest, store
+    day = period_date(league, decision_window(league, now).target_period).isoformat()
+    with store.opened() as con:
+        d = digest.run(con, league, me, opp, [], now, "alerts", day, cache_dir, told=told)
+    return d, digest.alert_text(d)
 
 
 def _by_engine(new, old, engine):
@@ -479,6 +507,7 @@ def poll(league, me, year: int, now: datetime, cache_dir: Path = CACHE, reports_
             if hurt is not None:
                 res.messages.append(hurt.text)
                 res.proposals += hurt.proposals
+                res.starter = hurt
         except Exception as e:  # noqa: BLE001 - the league's moves must still go out
             print(f"{now:%H:%M} starter check failed ({type(e).__name__})")
             traceback.print_exc()
@@ -504,14 +533,14 @@ def poll(league, me, year: int, now: datetime, cache_dir: Path = CACHE, reports_
     if trades:
         try:
             args = (league, me, year, now, trades, cache_dir)
-            res.messages += _by_engine(lambda: assess_trades(*args, assess=engine.assess), lambda: assess_trades(*args), engine)
+            res.messages += _by_engine(lambda: assess_trades(*args, engine=engine), lambda: assess_trades(*args), engine)
         except Exception as e:  # noqa: BLE001
             res.messages += [f"**Trade**: {tr.describe()} (couldn't assess: {type(e).__name__})" for tr in trades]
     if plain:
         res.messages.insert(0, "League moves:\n" + "\n".join(f"- {x}" for x in plain))
     if news:
         try:
-            msg, reason = poll_news(league, me, now, cache_dir)
+            msg, reason = poll_news(league, me, now, cache_dir, told=res.starter.statuses if res.starter else ())
             if msg:
                 res.messages.append(msg)
             if reason:

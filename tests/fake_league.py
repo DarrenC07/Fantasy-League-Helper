@@ -39,7 +39,7 @@ def player(pid, name, nba, fp, slot="BE", elig=GUARD, tag="ACTIVE", missed=0):
 
 
 def team(team_id, name, roster, wins=1, losses=1):
-    return NS(team_id=team_id, team_name=name, roster=roster, wins=wins, losses=losses, ties=0)
+    return NS(team_id=team_id, team_name=name, roster=roster, wins=wins, losses=losses, ties=0, points_for=1000.0)
 
 
 SLOT_ID = {name: i for i, name in POSITION_MAP.items() if isinstance(i, int)}
@@ -82,6 +82,8 @@ class Requests:
                     "fullName": p.name, "injuryStatus": p.injuryStatus, "proTeamId": p.nba,
                     "ownership": {"percentOwned": 50.0}, "lastNewsDate": self._last_news(p.playerId)}}
                 for p in self.league.everyone]}
+        if view == "mMatchup":
+            return {"schedule": []}
         raise AssertionError(f"unexpected request {params}")
 
     def _last_news(self, pid):
@@ -112,19 +114,23 @@ def pool(free, waivers=()):
 def fill_store(con, players) -> None:
     """Two weeks of box scores for `players`, and the whole schedule."""
     store.save_scoring(con, {"PTS": 1.0}, at(1, "09:00"), SETTINGS.starter_slots)
-    for p in players:
-        con.execute("INSERT INTO players(player_id, name, norm_name, pro_team_id, eligible_slots) VALUES (?,?,?,?,?)",
-                    (p.playerId, p.name, p.name.lower(), p.nba, json.dumps(list(p.elig))))
     for per in range(1, DAYS + 1):
         con.execute("INSERT INTO periods VALUES (2027, ?, ?, 3)", (per, day(per)))
         for home in (1, 3, 5):
             con.execute("INSERT INTO nba_games VALUES (?, 2027, ?, ?, ?, ?, ?, NULL, NULL, ?, 2)",
                         (per * 10 + (home + 1) // 2, day(per), at(per, TIPS[home]).isoformat(), per, home, home + 1,
                          "STATUS_FINAL" if per <= PAST else "STATUS_SCHEDULED"))
-        for p in players:
-            if per <= PAST - p.missed:
-                con.execute("INSERT INTO player_games VALUES (?, ?, 2027, ?, ?, 30.0, 1, ?, NULL, NULL)",
-                            (p.playerId, per * 10 + (p.nba + 1) // 2, per, p.nba, json.dumps({"PTS": p.fp})))
+    for p in players:
+        add_player(con, p)
+
+
+def add_player(con, p) -> None:
+    """One player and his box scores."""
+    con.execute("INSERT INTO players(player_id, name, norm_name, pro_team_id, eligible_slots) VALUES (?,?,?,?,?)",
+                (p.playerId, p.name, p.name.lower(), p.nba, json.dumps(list(p.elig))))
+    for per in range(1, PAST - p.missed + 1):
+        con.execute("INSERT INTO player_games VALUES (?, ?, 2027, ?, ?, 30.0, 1, ?, NULL, NULL)",
+                    (p.playerId, per * 10 + (p.nba + 1) // 2, per, p.nba, json.dumps({"PTS": p.fp})))
 
 
 def official(con, stamp: datetime, rows, day_: str | None = None) -> None:
@@ -139,3 +145,13 @@ def headline(con, pid: int, when: datetime, text: str) -> None:
     """One stored ESPN news item."""
     con.execute("INSERT INTO news(uid, source, player_id, published, date_only, headline) VALUES (?, 'ESPN', ?, ?, 0, ?)",
                 (f"espn:{pid}:{when.isoformat()}", pid, when.isoformat(), text))
+
+
+def no_games(con, lg, period: int) -> None:
+    """A day off (the All-Star break): ESPN's scoring period exists, the store has no row for it."""
+    con.execute("DELETE FROM periods WHERE period = ?", (period,))
+    con.execute("DELETE FROM nba_games WHERE period = ?", (period,))
+    for sched in lg.pro_schedule.values():
+        sched.pop(str(period), None)
+    for p in lg.everyone:
+        p.schedule.pop(str(period), None)

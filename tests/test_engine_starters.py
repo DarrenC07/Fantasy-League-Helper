@@ -100,6 +100,75 @@ def test_espns_own_tag_in_a_post_counts_as_said(check, world):  # noqa: F811
     assert check(NOW + timedelta(minutes=20))[0] is None
 
 
+def test_a_ruling_after_a_post_that_said_questionable_is_told(check, world):  # noqa: F811
+    """ESPN's OUT was left from his last game: the post went by the report, so what it said is QUESTIONABLE."""
+    world.league.teams[0].roster[2].injuryStatus = "OUT"
+    world.rows = [(3, "Third Guard", "QUESTIONABLE")]
+    r = world.run()
+    assert "Third Guard QUESTIONABLE (official report)" in orch.post_text(r)
+    orch.mark_posted(r, NOW, check.cache)
+    world.rows = [(3, "Third Guard", "OUT")]
+    assert "Third Guard is OUT" in check(NOW + timedelta(minutes=20))[0]
+
+
+# ---------------- ESPN's own tag ----------------
+
+def tag(world, status, i=2):  # noqa: F811
+    world.league.teams[0].roster[i].injuryStatus = status
+
+
+def minute(m):
+    return NOW + timedelta(minutes=m)
+
+
+def test_espns_tag_getting_worse_sets_it_off_once(check, world):  # noqa: F811
+    assert check()[0] is None
+    tag(world, "OUT")
+    text, (p,) = check(minute(5))
+    assert "Third Guard is OUT (ESPN's tag). " in text and "Start instead: Bench Guard" in text and p.kind == "lineup"
+    assert check(minute(10))[0] is None
+    world.rows = [(3, "Third Guard", "OUT")]
+    assert check(minute(30))[0] is None                                 # the report catches up: the same news
+    world.rows = []
+    tag(world, "ACTIVE")
+    assert check(minute(35))[0] is None
+
+
+def test_a_player_cleared_and_ruled_out_again_is_news_again(check, world):  # noqa: F811
+    check()
+    for m, status, news in ((5, "OUT", True), (10, "ACTIVE", False), (15, "OUT", True)):
+        tag(world, status)
+        assert (check(minute(m))[0] is not None) == news
+
+
+def test_a_tag_seen_for_the_first_time_or_left_from_yesterday_is_no_change(check, world):  # noqa: F811
+    tag(world, "OUT")
+    assert check()[0] is None and check(minute(5))[0] is None
+    st = starters.State.load("2026-11-17", check.cache)                  # the next day starts from the tags last seen
+    assert st.tags["3"] == "OUT" and st.known == {} and st.fell == {}
+
+
+def test_day_to_day_counts_only_when_nothing_is_reported_for_the_game(check, world):  # noqa: F811
+    world.rows = [(3, "Third Guard", "PROBABLE")]
+    check()
+    tag(world, "DAY_TO_DAY")
+    tag(world, "DAY_TO_DAY", 1)
+    text, _ = check(minute(5))
+    assert "Big Center is DAY_TO_DAY (ESPN's tag)" in text and "Third Guard" not in text
+
+
+def test_a_fresh_out_beats_a_report_that_still_says_questionable(check, world):  # noqa: F811
+    world.rows = [(1, "Star Guard", "QUESTIONABLE")]
+    assert "Keep him in" in check()[0]
+    tag(world, "OUT", 0)
+    text, (p,) = check(minute(5))
+    assert "Star Guard is OUT (ESPN's tag; the official report still says QUESTIONABLE)" in text
+    assert ["Star Guard", "PG", "BE"] in p.move["changes"] and "Keep him in" not in text
+    assert check(minute(10))[0] is None
+    world.rows = [(1, "Star Guard", "OUT")]
+    assert check(minute(30))[0] is None
+
+
 def test_a_starter_worth_keeping_and_one_nobody_can_replace(check, world):  # noqa: F811
     world.rows = [(1, "Star Guard", "QUESTIONABLE")]
     text, props = check()

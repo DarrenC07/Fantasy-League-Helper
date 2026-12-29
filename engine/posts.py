@@ -228,19 +228,25 @@ def matchup(r: EngineReport) -> str:
     return matchup_line(r.week) if r.week is not None else ""
 
 
-def status_forms(r: EngineReport) -> list[tuple[str, ...]]:
-    """What is reported about our players for the day of the lineup; early: said so, with the next check."""
-    day = r.lineup.day
-    got = []
+def day_statuses(r: EngineReport) -> list[tuple[int, str, str, str]]:
+    """(player id, name, status, source) of our players with a game on the day of the lineup: what is reported, else ESPN's
+    own tag."""
+    out = []
     for c in r.lineup.cands:
-        s, a = r.injuries.status(c.player_id, day), _asset(r, c.player_id)
+        s, a = r.injuries.status(c.player_id, r.lineup.day), _asset(r, c.player_id)
         if s is None and a is not None and a.tag not in (None, "ACTIVE"):
             s = a.tag, "ESPN"
         if s and s[0] not in ("AVAILABLE", "BACK") and c.has_game:
-            got.append(f"{c.name} {s[0]} ({s[1]})")
+            out.append((c.player_id, c.name, *s))
+    return out
+
+
+def status_forms(r: EngineReport) -> list[tuple[str, ...]]:
+    """What is reported about our players for the day of the lineup; early: said so, with the next check."""
+    got = [f"{name} {tag} ({source})" for _, name, tag, source in day_statuses(r)]
     if not got and not r.injuries.early:
         return []
-    when = f"{datetime.fromisoformat(day):%a %b %d}"
+    when = f"{datetime.fromisoformat(r.lineup.day):%a %b %d}"
     tail = ""
     if r.injuries.early:
         tail = " They can still change" + (f": next check {r.next_check:%a %H:%M}" if r.next_check else "") + "."
@@ -251,14 +257,34 @@ def status_forms(r: EngineReport) -> list[tuple[str, ...]]:
 
 
 def news(r: EngineReport) -> list[str]:
-    """Urgent news on our players and the opponent's, each line naming the player."""
+    return [line for line, _ in news_items(r)]
+
+
+def news_items(r: EngineReport) -> list[tuple[str, object]]:
+    """(line, its engine/digest.Entry or None) of the news on our players and the opponent's: one line a player, the most
+    telling one. Left out: what an alert has posted already, and a status the post's own status line shows."""
     if r.news is None:
         return []
     from agents.news_digest import change_text, mismatch_text, status_text
-    d = r.news
-    return ([change_text(c, d.groups) for c in d.changes] + [mismatch_text(w, i) for w, i in d.mismatches]
-            + [status_text(c, d.groups) for c in d.status if d.groups.get(c["pid"]) in ("ours", "opp")]
-            + [e.line() for e in d.urgent()])
+    d, shown, out = r.news, {pid: tag for pid, _, tag, _ in day_statuses(r)}, {}
+    for c in d.changes:
+        if not c.get("said"):
+            out.setdefault(c["pid"], (change_text(c, d.groups), None))
+    for w, i in d.mismatches:
+        out.setdefault(w.pid, (mismatch_text(w, i), None))
+    for e in d.urgent():
+        pid, tag = e.player.pid, getattr(e.item, "tag", None)       # the older digest's entries have neither
+        if not getattr(e, "said", False) and not (tag and e.item.day == r.lineup.day and shown.get(pid) == tag):
+            out.setdefault(pid, (e.line(), e))
+    for c in d.status:
+        if d.groups.get(c["pid"]) in ("ours", "opp") and not c.get("said") and not (c["kind"] == "status" and c["pid"] in shown):
+            out.setdefault(c["pid"], (status_text(c, d.groups), None))
+    return list(out.values())
+
+
+def shown_news(r: EngineReport, text: str) -> list:
+    """The entries of the engine's digest whose line made it into the post `text`."""
+    return [e for line, e in news_items(r)[:NEWS_LINES] if e is not None and news_forms(line)[1].rstrip(".")[:60] in text]
 
 
 def news_forms(x: str) -> tuple[str, str, str]:
@@ -282,12 +308,26 @@ def move_key(r: EngineReport, kind: str, move: dict) -> str:
     """The move itself, whatever id it was posted under: its deadline and, for a roster move, the day it counts from move
     with the clock and don't count; of a lineup, who comes in and who with a game sits (which idle player makes room, and in
     which slot a starter stands, changes no points)."""
-    move = {k: v for k, v in move.items() if k != "closes_at" and (kind == "lineup" or k != "period")}
     if kind == "lineup":
-        plays = {c.name for c in r.lineup.cands if c.has_game}
-        move["changes"] = sorted([n, to != "BE"] for n, frm, to in move["changes"]
-                                 if (frm in ("BE", "") and to != "BE") or (to == "BE" and n in plays))
-    return f"{kind}:{proposal_id(kind, move)}"
+        return lineup_move_key(r.lineup.cands, move)
+    return f"{kind}:{proposal_id(kind, {k: v for k, v in move.items() if k not in ('closes_at', 'period')})}"
+
+
+def lineup_move_key(cands: list, move: dict) -> str:
+    plays = {c.name for c in cands if c.has_game}
+    changes = [[n, to] for n, to in lineup_moves(move) if to or n in plays]
+    return f"lineup:{proposal_id('lineup', {'period': move['period'], 'changes': changes})}"
+
+
+def lineup_moves(move: dict) -> list[list]:
+    """[player, does he start?] of everyone a lineup proposal takes in or out."""
+    return sorted([n, to != "BE"] for n, frm, to in move["changes"] if (frm in ("BE", "")) != (to == "BE"))
+
+
+def lineup_set(r: EngineReport, moves: list[list]) -> bool:
+    """Does ESPN's lineup have these players in and out by now: did the user make the change?"""
+    now_ = {c.name: c.current_slot in current().starter_slots for c in r.lineup.cands}
+    return bool(moves) and all(now_.get(n) == starts for n, starts in moves)
 
 
 def still_stands(r: EngineReport, earlier: list[dict]) -> list[dict]:

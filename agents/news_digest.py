@@ -167,15 +167,20 @@ def status_changes(current: dict[int, tuple[str, str, str | None]], snapshot: di
                      "passed_seen": sorted(passed_seen)[-500:]}
 
 
-def status_actions(changes: list[dict], groups: dict, ir_ids: set, ir_slots: int) -> tuple[list[str], str | None]:
+def status_actions(changes: list[dict], groups: dict, ir_ids: set, ir_slots: int,
+                   engine: bool = False) -> tuple[list[str], str | None]:
     """What our players' status changes mean for us. Returns (loud Discord lines, re-run reason or None).
 
     - our IR player no longer OUT: illegal on IR; with the IR roster lock ON, ESPN blocks EVERY add until he
       is activated (or dropped). Loud line + re-run (activation options with ids).
     - our active player changes status (ruled OUT, upgraded, ...): today's lineup and the IR options change ->
       re-run; newly OUT also says whether an IR slot is open.
-    - our IR player still OUT-like: nothing (the report lists it)."""
+    - our IR player still OUT-like: nothing (the report lists it).
+    The engine's re-run is posted only when it has something new (`engine`: the lines promise no more than that)."""
     lines, reasons = [], []
+    ways = "The next full post has the ways to do it, with ids." if engine else \
+        "Activation options with ids follow in the re-run."
+    after = "A new lineup or IR move follows if it changes one." if engine else "Lineup and IR options follow in the re-run."
     for c in changes:
         if c.get("kind") != "status" or groups.get(c["pid"]) != "ours":
             continue
@@ -183,13 +188,13 @@ def status_actions(changes: list[dict], groups: dict, ir_ids: set, ir_slots: int
         if c["pid"] in ir_ids:
             if new not in OUT_LIKE:
                 lines.append(f"!! **IR LOCK**: {name} is {new} on our IR (no longer OUT). ESPN blocks EVERY add until "
-                             f"he is activated or dropped. Activation options with ids follow in the re-run.")
+                             f"he is activated or dropped. {ways}")
                 reasons.append(f"{name} {new} on IR")
             continue
         if new in OUT_LIKE and old not in OUT_LIKE:
             free = ir_slots - len(ir_ids)
             lines.append(f"!! {name} is now {new}: IR-eligible ({'an IR slot is open' if free > 0 else 'IR is full'}"
-                         f", {len(ir_ids)}/{ir_slots} used). Lineup and IR options follow in the re-run.")
+                         f", {len(ir_ids)}/{ir_slots} used). {after}")
         reasons.append(f"{name} {old} -> {new}")
     return lines, "; ".join(reasons) or None
 

@@ -127,6 +127,7 @@ The cookies and webhook URL are kept only in `.env`, which is gitignored.
 | `engine_posts` | Reports, re-checks and alerts from the rebuilt engine. Default `false`: the original agents |
 | `official_report` | The engine's lineups and starter alerts also read the NBA's official injury report. Default `false` |
 | `absence_curve` | The engine's measured curve for how long absences last, in every plan. Default `false` |
+| `engine_sections` | Matchup score, top-N race, news digest and league section from the engine too. Default `false` |
 
 ## Usage
 

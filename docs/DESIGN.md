@@ -66,8 +66,8 @@ per run from the league's ESPN settings:
 Two options aren't in ESPN's API, so they live in an optional `league.toml`:
 `weekly_top_n_bonus` (some leagues award an extra point for finishing in the top N of the week's
 scoring; off by default) and `timezone` (for report times and alert hours; default US/Eastern). The same
-file holds the rebuilt engine's three switches, all off by default: `engine_posts`, `official_report`
-and `absence_curve`.
+file holds the rebuilt engine's switches, all off by default: `engine_posts`, `official_report`,
+`absence_curve` and `engine_sections`.
 
 The user's team is found from the login: the SWID cookie in `.env` is matched against each team's
 owners. `ESPN_TEAM_ID` overrides it for co-managed teams.
@@ -647,7 +647,22 @@ come from the engine, so no two disagree. Off, the older agents run exactly as b
 - **Starter alerts** (`engine/starters.py`): while a player of the user's has a tip ahead, each 5-minute poll reads his news
   and, at most once per 15 minutes, the newest official report. A starter whose status got worse, to questionable or below,
   sets off one message: who to start instead, his expected points and lock time. Once per change; what a full post already
-  said isn't repeated.
+  said isn't repeated. ESPN's own tag counts when it gets worse between two polls, not when it was there before: ESPN leaves
+  the tag of a player's last game standing (Dec 18 - 27, all five players tagged out on ESPN but questionable in the news
+  played). A fresh "out" beats a report that still says questionable; "day-to-day" counts only when nothing is reported.
+- **A lineup is posted once**: the next re-check doesn't repeat the lineup of a starter alert, and a lineup the user has set
+  on ESPN isn't news either. One that no longer holds is.
+- **Matchup score and top-N race** (`engine/week.py`, with `engine_sections` on): each team's points so far plus its best
+  lineup on every day left, on the outlook the lineup and the moves use, so the day of the proposed lineup counts exactly
+  that lineup. Starters whose game is on count for the part still to be played, and later days use the next day's rosters.
+  Compared with the totals 18 saved reports had for three finished weeks, the average miss per team fell from 71 to 62
+  points and the bias from +19 to -5.
+- **News digest** (`engine/digest.py`, same switch): ESPN, RotoWire and NBC from the store, one line per story. It reads the
+  sentence about the player himself, so a box-score recap that mentions a hurt teammate isn't an injury report. Of several
+  statuses for one game the latest counts, and a status for a game that is over is routine. Alerts and posts know what the
+  other has said. The state files keep the older digest's format, so the older one can take over in an alert when this fails.
+- **League section** (same switch): the older watcher's rules on the engine's values. A player who is out keeps his value,
+  so dropping him to a friend no longer goes unnoticed.
 - **After the first tip** no add, drop or IR move stands under "before the next tip": they are listed for the next game day.
   A late re-check speaks up only when the lineup changed, or when the lineup it posted earlier no longer holds.
 - **Alerts** (`engine/alerts.py`): a player another team drops is valued by the same move search as the full run, and a
@@ -677,5 +692,4 @@ come from the engine, so no two disagree. Off, the older agents run exactly as b
 ## What's next
 
 - **Engine rebuild, next steps**: judge the official report and the absence curve on the two reserved weeks by the rules
-  written beforehand, and set their switches to match. Then move the remaining command-line tools to the engine and retire
-  the agents.
+  written beforehand, and set their switches to match. Then retire the agents.

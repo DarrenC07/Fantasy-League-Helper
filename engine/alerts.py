@@ -1,32 +1,34 @@
 """The alert poll on the engine (agents/live_alerts.poll, with `engine_posts` on). Read-only toward ESPN.
 
 `Live` holds the engine's state for one poll, loaded the first time something needs it: a dropped player's best move for us
-(the one the next full run would propose: same value, same id) and both sides of a trade between other teams.
+(the one the next full run would propose: same value, same id), both sides of a trade between other teams, and every
+team's projected matchup total after it.
 """
 from datetime import datetime
 
 from core.league_settings import current
 from core.timing import decision_window, roster_window
-from engine import live, moves, store, trades
+from engine import live, moves, store, trades, week
 from engine.posts import tidy
 from engine.report import players_in, report_checks
 
 
 class Live:
     def __init__(self, league, me, now: datetime):
-        lineup_win = decision_window(league, now)
-        self.now, self.win = now, roster_window(league, lineup_win)     # after the first tip: the next game day
-        self.league = live.rosters(league, lineup_win)[1]       # with the moves made since tonight's first tip
+        self.lineup_win = decision_window(league, now)
+        self.now, self.win = now, roster_window(league, self.lineup_win)    # after the first tip: the next game day
+        self.tonight = league
+        self.league = live.rosters(league, self.lineup_win)[1]      # with the moves made since tonight's first tip
         self.me = live.our_team(self.league, me)
-        self._models = self._market = None
+        self._models = self._market = self._race = None
 
     def models(self, con) -> dict:
         if self._models is None:
             self._models = live.models(con, self.win)[0]
         return self._models
 
-    def injuries(self, con) -> live.Injuries:
-        return live.stored(con, self.now, self.win.target_slate.first_tip, current().official_report)
+    def injuries(self, con, win=None) -> live.Injuries:
+        return live.stored(con, self.now, (win or self.win).target_slate.first_tip, current().official_report)
 
     def drop(self, tx):
         """A player another team dropped -> agents/live_alerts.DropAlert."""
@@ -68,6 +70,14 @@ class Live:
             names = players_in(a.proposal)
             a.proposal.checks[:0] = checks + [f"[News] {names[pid]}: {line}" for pid, line in news.items()]
         return a
+
+    def race(self) -> week.Race:
+        """Every team's projected matchup total."""
+        if self._race is None:
+            with store.opened() as con:
+                self._race = week.project(con, self.tonight, self.league, self.me, self.lineup_win, self.now,
+                                          self.injuries(con, self.lineup_win), **self.models(con))
+        return self._race
 
     def assess(self, trade):
         """Both sides of a trade other teams made, for agents/league_watcher.trade_flags."""

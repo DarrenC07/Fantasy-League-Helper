@@ -24,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agents.orchestrator import Recheck, mark_posted, post_text, recheck, run_tracked, write_report  # noqa: E402
+from agents.orchestrator import Recheck, is_engine, mark_posted, post_text, recheck, run_tracked, write_report  # noqa: E402
 from core.config import ConfigError, load_config  # noqa: E402
 from core.espn_client import NETWORK_ERRORS, ESPNAuthError, get_league_retry, get_my_team  # noqa: E402
 from core.league_settings import tz_label  # noqa: E402
@@ -50,7 +50,7 @@ def execute(cfg, run: PlannedRun, now: datetime, session: dict, notify: bool, dr
         with tempfile.TemporaryDirectory() as tmp:
             report = run_tracked(league, me, cfg.year, now, Path(tmp), Path(tmp), write=False)
             path = write_report(report, Path(tmp))
-            how = recheck(report, RunState.load()) if run.kind == PRE_LOCK else Recheck(True)
+            how = what_to_post(report, run)
             text = post_text(report, f"**{run.label}**", how)
             print(text)
             if not how.post:
@@ -60,7 +60,7 @@ def execute(cfg, run: PlannedRun, now: datetime, session: dict, notify: bool, dr
         report = run_tracked(league, me, cfg.year, now)
         path = write_report(report)
         record_full_run(now)
-        how = recheck(report, RunState.load()) if run.kind == PRE_LOCK else Recheck(True)
+        how = what_to_post(report, run)
         text = post_text(report, f"**{run.label}**", how)
         print(text)
         print(f"\nWrote {path}")
@@ -71,6 +71,13 @@ def execute(cfg, run: PlannedRun, now: datetime, session: dict, notify: bool, dr
             mark_posted(report, datetime.now(), how=how)
     print(f"{run.kind} run took {time.monotonic() - t0:.0f}s (window: {report.win.phase}, "
           f"target period {report.win.target_period})")
+
+
+def what_to_post(report, run: PlannedRun) -> Recheck:
+    """A pre-lock re-check, and a re-run because one of our players' status changed (`note`), post only what is new."""
+    if run.kind == PRE_LOCK or (run.kind == RECOMPUTE and run.note and is_engine(report)):
+        return recheck(report, RunState.load(), last_call=run.kind == PRE_LOCK)
+    return Recheck(True)
 
 
 def rollover_pending(cfg, session: dict, now: datetime) -> bool:

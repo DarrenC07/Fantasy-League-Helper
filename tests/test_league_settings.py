@@ -122,13 +122,13 @@ def test_load_local(tmp_path):
 
 
 def test_post_switches_are_off_until_league_toml_says_so(tmp_path):
-    names = ("engine_posts", "official_report", "absence_curve")
+    names = ("engine_posts", "official_report", "absence_curve", "engine_sections")
     off = ls.from_payload(POINTS_LEAGUE)
-    assert [getattr(off, n) for n in names] == [False] * 3 == [getattr(ls.DEFAULT, n) for n in names]
+    assert [getattr(off, n) for n in names] == [False] * 4 == [getattr(ls.DEFAULT, n) for n in names]
     f = tmp_path / "league.toml"
-    f.write_text("engine_posts = true\nofficial_report = false\nabsence_curve = true\n", encoding="utf-8")
+    f.write_text("engine_posts = true\nofficial_report = false\nabsence_curve = true\nengine_sections = true\n", encoding="utf-8")
     on = ls.from_payload(POINTS_LEAGUE, local=ls.load_local(f))
-    assert [getattr(on, n) for n in names] == [True, False, True]
+    assert [getattr(on, n) for n in names] == [True, False, True, True]
 
 
 @pytest.mark.parametrize("text", ['"false"', '"true"', "1"])
@@ -140,8 +140,8 @@ def test_a_switch_is_only_on_for_a_real_true(tmp_path, text):
 
 def test_the_example_file_lists_every_switch_off():
     example = ls.load_local(ls.ROOT / "league.example.toml")
-    assert {n: example.get(n) for n in ("engine_posts", "official_report", "absence_curve")} == {
-        "engine_posts": False, "official_report": False, "absence_curve": False}
+    assert {n: example.get(n) for n in ("engine_posts", "official_report", "absence_curve", "engine_sections")} == {
+        "engine_posts": False, "official_report": False, "absence_curve": False, "engine_sections": False}
 
 
 LOGIN = "{ABCDEF01-2345-6789-ABCD-EF0123456789}"

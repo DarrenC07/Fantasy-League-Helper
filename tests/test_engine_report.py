@@ -14,7 +14,7 @@ from tests import fake_league as fl
 from tests.fake_league import CENTER, TARGET, at, day, player
 
 MORNING, PRE_LOCK = at(TARGET, "08:00"), at(TARGET, "18:15")
-SWITCHES = dict(engine_posts=True, official_report=True, absence_curve=True)
+SWITCHES = dict(engine_posts=True, official_report=True, absence_curve=True, engine_sections=True)
 
 
 def ours():
@@ -40,9 +40,10 @@ def world(monkeypatch):
         return official.Report(stamp, [official.Row(day(TARGET), t, n, s, "") for t, n, s in w.rows])
     monkeypatch.setattr(official, "fetch", fetch)
     monkeypatch.setattr(web_news, "activate", lambda now: None)         # it reads the web and writes cache/web_news.json
-    monkeypatch.setattr(report, "matchup", lambda *a, **k: None)
+    monkeypatch.setattr(report, "matchup", lambda *a, **k: NS(projection=None))
     monkeypatch.setattr(report, "digest", lambda *a, **k: None)
     monkeypatch.setattr(report, "league_watch", lambda *a, **k: None)
+    monkeypatch.setattr(report, "older_sections", lambda *a, **k: None)
 
     def build(roster=None, free=None, used=0):
         roster = roster or ours()
@@ -116,7 +117,7 @@ def test_a_part_the_moves_do_not_need_never_sinks_the_run(world, monkeypatch):
     monkeypatch.setattr(report.moves, "when_cleared", boom)
     r = world.run()
     assert r.trades is None and r.week is None and r.ir_plans == [] and r.moves is not None
-    assert len(r.notes) == 5 and all("RuntimeError" in n for n in r.notes)
+    assert len(r.notes) == 4 and all("RuntimeError" in n for n in r.notes)
 
 
 def test_a_failed_source_is_in_the_notes(world):
@@ -156,7 +157,7 @@ def test_moves_carry_the_latest_news_on_their_players(world):
 def test_the_league_section_values_trades_with_the_engine(world, monkeypatch):
     from agents.league_watcher import Trade
     got = []
-    monkeypatch.setattr(report, "league_watch", lambda *a, assess=None: got.append(assess))
+    monkeypatch.setattr(report, "league_watch", lambda *a, assess=None, **k: got.append(assess))
     world.build()
     world.run()
     sides = got[0](Trade(MORNING, [("Team A", "Team B", "Rival Guard"), ("Team B", "Team A", "Star Guard")]))
@@ -281,3 +282,11 @@ def test_on_a_matchups_last_evening_moves_are_planned_for_the_next_matchup_and_i
     assert before.moves.days == [day(sunday)] and before.moves.acq == (7, 7)
     assert after.moves.days == [day(p) for p in range(22, 29)] and after.moves.acq == (0, 7)
     assert before.moves.matchup == 3 and after.moves.matchup == 4
+
+
+def test_a_day_without_games_is_a_normal_run(world):
+    """The break in February: ESPN's own day has no games and no row in the store."""
+    world.build(free=good_pool())
+    fl.no_games(world.con, world.league, TARGET)
+    r = world.run()
+    assert r.win.target_period == TARGET + 1 and r.moves.day == day(TARGET + 1) and r.notes == []

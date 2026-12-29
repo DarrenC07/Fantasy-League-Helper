@@ -754,7 +754,7 @@ def live_board(con, league, players: list, win, hist=None, model=None, table: St
     sets P(plays) for each day it says something about, and the return date of a player ESPN gives none for; ESPN's own
     tag stays the one that decides IR eligibility."""
     from core.league_settings import current
-    from core.schedule import periods_from
+    from core.schedule import period_date, periods_from
     from engine.history import History
     from engine.lineup import _pro_team_id, final_day, warm
     from engine.projection import Projection
@@ -767,7 +767,7 @@ def live_board(con, league, players: list, win, hist=None, model=None, table: St
     view = hist.view(final_day(pday, win.stats_final_through, day))
     model = model or warm(Projection(), hist, view.through)
     table = table or StreakTable.fit(hist, tuple(x for x in hist.seasons if x < season))
-    periods = periods_from(league, win.target_period, date.fromisoformat(pday[league.scoringPeriodId]))
+    periods = periods_from(league, win.target_period, period_date(league, league.scoringPeriodId))
     days = [pday[p] for p in periods if p in pday]
     starting = set(s.starter_slots)
 

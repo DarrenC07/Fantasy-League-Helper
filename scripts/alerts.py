@@ -23,7 +23,7 @@ from agents.live_alerts import POLL_SECONDS, Backoff, in_active_hours, poll  # n
 from core.config import ConfigError, load_config  # noqa: E402
 from core.league_settings import tz_label  # noqa: E402
 from core.espn_client import ESPNAuthError, get_league, get_my_team  # noqa: E402
-from agents.orchestrator import is_engine, mark_posted, rerun_text  # noqa: E402
+from agents.orchestrator import is_engine, mark_alerted, mark_posted, rerun_text  # noqa: E402
 from core.notify import send  # noqa: E402
 
 REFRESH_MINUTES = 60   # rebuild the League (rosters, player names) at least this often
@@ -75,6 +75,8 @@ def run_once(cfg, state: Backoff, notify: bool, force: bool, session: dict) -> N
         print(f"{now:%H:%M} first run: recorded the current feed, nothing posted.")
     for m in res.messages:
         out(m, notify)
+    if notify and res.starter is not None:
+        mark_alerted(res.starter, now)
     if not res.messages:
         print(f"{now:%H:%M} no new league moves.")
     if res.rerun:

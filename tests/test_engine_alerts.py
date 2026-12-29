@@ -112,12 +112,12 @@ def test_the_poll_uses_the_engine_for_drops_and_says_when_it_could_not(polled, m
 
 def test_the_poll_values_trades_with_the_engine(polled, monkeypatch):
     got = []
-    monkeypatch.setattr(la, "assess_trades", lambda *a, assess=None: got.append(assess) or ["**Trade**: x"])
+    monkeypatch.setattr(la, "assess_trades", lambda *a, engine=None: got.append(engine) or ["**Trade**: x"])
     out = polled(replace(DROP, action="TRADED", to="Team C", to_id=30))
-    assert out.messages == ["**Trade**: x"] and got[0].__func__ is alerts.Live.assess
+    assert out.messages == ["**Trade**: x"] and isinstance(got[0], alerts.Live)
 
-    def flaky(*a, assess=None):
-        if assess is not None:
+    def flaky(*a, engine=None):
+        if engine is not None:
             raise KeyError("x")
         return ["**Trade**: older"]
     monkeypatch.setattr(la, "assess_trades", flaky)

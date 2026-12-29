@@ -17,3 +17,5 @@ engine_posts = false
 official_report = false
 # absence_curve: a player who is out comes back gradually in the days ahead, as measured over past seasons.
 absence_curve = false
+# engine_sections: the matchup score and top-N race, the news and the league section come from the engine as well.
+engine_sections = false
