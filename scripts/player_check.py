@@ -1,7 +1,7 @@
-"""Player check: consistency (game-by-game FP under our scoring) + recent ESPN news.
+"""Player check: consistency (game-by-game FP under our scoring), what is expected of him, and recent news. Read-only.
 
-Default set: our roster (incl. IR) + the scout's top candidates. Or pass names as arguments.
-Read-only.
+Default set: our roster (incl. IR) + the best free agents of the add/drop search. Or pass names as arguments.
+What is expected: the engine's outlook, as in the daily posts; `--old`: the older agents' projection adjustments.
 """
 import argparse
 import sys
@@ -21,12 +21,37 @@ from core.espn_client import ESPNAuthError, get_league, get_my_team  # noqa: E40
 from core.timing import decision_window  # noqa: E402
 
 
-def main() -> int:
+clock = datetime.now
+
+
+def outlook_line(d, lb, player_id: int, name: str) -> str:
+    """The engine's view of one player: his next game this matchup, what is reported for it, the games after it."""
+    from engine.news_tags import NEWS_RATE
+    looks = [(day, o) for day in lb.days if (o := lb.board.outlooks[day].get(player_id)) is not None and o.game is not None]
+    if all(player_id not in day for day in lb.board.outlooks.values()):
+        return f"{name}: on no roster and not among the free agents the engine follows, so no outlook"
+    left = f"{lb.board.ros_games.get(player_id, 0)} games after this matchup"
+    if not looks:
+        return f"{name}: no game left this matchup; {left}"
+    day, o = looks[0]
+    out = f"{name}: next game {datetime.fromisoformat(day):%a %b %d}, P(plays) {o.p:.2f}, {o.fp:.1f} FP if he plays"
+    if o.floor is not None:
+        out += f", bad night (1 in 10) {o.floor:.0f}"
+    out += f"; {len(looks)} game(s) left this matchup, {sum(x.ev for _, x in looks):.0f} FP expected; {left}"
+    if said := d.inj.status(player_id, day):
+        out += f". Reported: {said[0]} ({said[1]})"
+        if said[1] != "news" and abs(o.p - NEWS_RATE.get(said[0], o.p)) > 0.1:
+            out += ": lineups count it, adds and trades don't count it, nor does this line"
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("names", nargs="*", help="player names (default: roster + scout top candidates)")
     ap.add_argument("--candidates", type=int, default=5)
     ap.add_argument("--days", type=int, default=10, help="news lookback")
-    args = ap.parse_args()
+    ap.add_argument("--old", action="store_true", help="candidates and projection adjustments of the older agents")
+    args = ap.parse_args(argv)
 
     try:
         cfg = load_config()
@@ -36,13 +61,21 @@ def main() -> int:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
 
-    now = datetime.now()
+    now = clock()
     win = decision_window(league, now)
     from agents import adjustments, web_news
     web_news.activate(now)          # RotoWire + NBC items merge into the news below
     for e in web_news.LAST_ERRORS:
         print(f"note: {e}", file=sys.stderr)
-    adj = adjustments.activate(league, win, now)   # availability / role / rest
+    if args.old:
+        adj = adjustments.activate(league, win, now)   # availability / role / rest
+    else:
+        from engine import desk, store
+        with store.opened() as con:
+            d = desk.look(con, league, me, now)
+            lb, best = d.board(), [] if args.names else d.moves().result.best_by_add
+        for n in d.inj.problems + d.notes:
+            print(f"note: {n}", file=sys.stderr)
     role = {}
     if args.names:
         ids = []
@@ -56,11 +89,13 @@ def main() -> int:
     else:
         ids = [p.playerId for p in me.roster]
         role = {p.playerId: ("IR" if p.lineupSlot == "IR" else "roster") for p in me.roster}
-        moves, _, _, _ = scout_moves(league, me, cfg.year, win, now)
+        moves = scout_moves(league, me, cfg.year, win, now)[0] if args.old else best
         for m in moves[:args.candidates]:
             if m.add.player_id not in role:
                 ids.append(m.add.player_id)
-                role[m.add.player_id] = f"candidate (drop {m.drop.name})"
+                out = m.drop or getattr(m, "to_ir", None)
+                role[m.add.player_id] = f"candidate (drop {m.drop.name})" if m.drop else \
+                    f"candidate ({out.name} to IR)" if out else "candidate (open spot)"
 
     players = league.player_info(playerId=ids, include_news=True)
     players = players if isinstance(players, list) else [players]
@@ -84,11 +119,17 @@ def main() -> int:
     print(tabulate(rows, headers=["Player", "Role", "GP", "PPG", "FP/G", "Median", "Floor-Ceil", "CV",
                                   f">={GOOD_GAME:.0f}", f"<{BUST_GAME:.0f}", "FP/pt", "Last5", "MIN L5/Szn",
                                   "Consistency"]))
+    order = [r[0] for r in rows]
+    players.sort(key=lambda p: order.index(p.name))
     print(f"\nPer-game FP cross-check vs ESPN applied totals: "
           f"{'all match' if not mismatches else f'{mismatches} MISMATCHES - check scoring map'}")
 
-    print("\n== Projection adjustments (rest-of-season value change from the target day) ==")
+    print("\n== Projection adjustments (rest-of-season value change from the target day) ==" if args.old else
+          "\n== Outlook (the engine's, as in the daily posts) ==")
     for p in players:
+        if not args.old:
+            print(outlook_line(d, lb, p.playerId, p.name))
+            continue
         r = adj.records.get(p.name)
         if r is None:
             print(f"{p.name}: not rostered or in the FA pool, no adjustment computed")

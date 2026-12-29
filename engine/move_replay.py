@@ -382,13 +382,17 @@ def replay(con, hist: History, season: int, weeks: list[str], policies: list[Mov
     return out
 
 
+ENGINE_SINCE = "2026-12-28"        # the day the saved proposals began to come from the engine
+
+
 def old_scout_picks(reports_dir, period_day: dict[int, str]) -> dict[str, tuple[int, int | None]]:
     """The old scout's top add/drop per day from its saved daily proposal files (reports/<date>.proposals.json,
-    ranked best first): {day: (add id, drop id)}. Alert files are left out (intraday re-checks)."""
+    ranked best first): {day: (add id, drop id)}. Alert files are left out (intraday re-checks), and so is every file from
+    ENGINE_SINCE on: it holds the engine's proposals."""
     from pathlib import Path
     out: dict[str, tuple[int, int | None]] = {}
     for f in sorted(Path(reports_dir).glob("*.proposals.json")):
-        if ".alerts." in f.name:
+        if ".alerts." in f.name or f.name[:10] >= ENGINE_SINCE:
             continue
         doc = json.loads(f.read_text(encoding="utf-8"))
         props = doc if isinstance(doc, list) else doc.get("proposals", [])

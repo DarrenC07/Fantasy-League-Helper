@@ -101,6 +101,9 @@ def league(ours, theirs, free=(), period=TARGET, used=0):
                                      "homeProTeamId": t - (t + 1) % 2, "awayProTeamId": t + t % 2,
                                      "statsOfficial": p < period}] for p in range(1, DAYS + 1)} for t, clock in TIPS.items()}
     lg.espn_request = Requests(lg)
+    lg.player_info = lambda name=None, playerId=None, include_news=False: \
+        next((p for p in lg.everyone if p.name == name), None) if name else \
+        [NS(**{**vars(p), "stats": {}, "news": []}) for p in lg.everyone if p.playerId in playerId]
     lg.box_scores = lambda *a, **k: [NS(home_team=lg.teams[0], away_team=lg.teams[1], home_score=0.0, away_score=0.0)]
     return lg
 

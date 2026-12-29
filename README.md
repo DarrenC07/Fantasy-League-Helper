@@ -136,10 +136,11 @@ python scripts/daily.py                                  # full daily report →
 python scripts/alerts.py --once                          # one alert poll (loops without --once)
 python scripts/game_night.py --plan                      # today's post-final run and pre-lock re-checks
 python scripts/game_night.py --run pre_lock --dry-run    # one run of that type, nothing posted or logged
-python scripts/lineup.py                                 # lineup optimizer report
-python scripts/scout.py                                  # waiver and streaming report
+python scripts/lineup.py                                 # lineup and matchup projection
+python scripts/scout.py                                  # add/drops and IR moves
 python scripts/trade.py --give "Player A" --get "Player B"   # evaluate a trade (no args: suggestions)
-python scripts/player_check.py "Player Name"             # game-log consistency, news, adjustments
+python scripts/player_check.py "Player Name"             # game-log consistency, outlook, news
+python scripts/scout.py --old                            # the original agent's version (these four scripts)
 python scripts/decide.py <id> approve|reject [note]      # record a decision on a proposal
 python scripts/track.py --dry-run                        # which open proposals match my ESPN moves
 python scripts/backfill.py                               # fill cache/engine.db with everything ESPN still serves
@@ -149,10 +150,7 @@ python scripts/score_injuries.py                         # chance-to-play foreca
 python scripts/record.py --plan                          # the recorder's snapshots (the game-night check takes them)
 python scripts/backtest.py                               # walk-forward backtest of the engine's models + scoreboard page
 python scripts/replay.py --live                          # past days re-decided by the engine vs actual lineups + hindsight
-python scripts/lineup.py --engine                        # the rebuilt engine's lineup for the decision window's day
 python scripts/move_replay.py --live                     # past weeks' add/drops re-decided by the engine vs actual moves
-python scripts/scout.py --engine                         # the rebuilt engine's add/drop and IR moves, side by side
-python scripts/trade.py --engine                         # the rebuilt engine's trade ideas (or --give/--get to check one)
 python scripts/trade_replay.py                           # past weeks' engine trades, scored for both teams
 ```
 

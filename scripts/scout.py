@@ -1,11 +1,9 @@
-"""Waiver / streaming scout report. Read-only: formats agents.waiver_scout.run_scout output.
+"""Waiver / streaming scout report. Read-only: it proposes, never adds or drops anyone.
 
-  python scripts/scout.py            # the current scout (agents/waiver_scout.py)
-  python scripts/scout.py --engine   # the rebuilt engine's add/drop + IR moves (engine/moves.py), side by side
-
-Every proposal is double-checked against the player's actual game log under our scoring
-(consistency, not PPG) and his recent news before it is shown.
+  python scripts/scout.py          # the engine's add/drops and IR moves (engine/moves.py), as in the daily posts
+  python scripts/scout.py --old    # the older scout (agents/waiver_scout.py)
 """
+import argparse
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -19,12 +17,17 @@ from core.league_settings import tz_label  # noqa: E402
 from core.espn_client import ESPNAuthError, get_league, get_my_team  # noqa: E402
 from core.timing import decision_window, roster_window  # noqa: E402
 
-def engine_report(league, me, win, now) -> None:
+clock = datetime.now
+
+
+def engine_report(league, me, now) -> None:
     """The engine's moves (engine/moves.py): ROS weight, acquisitions, ranked moves and proposals."""
-    from engine import store
-    from engine.moves import plan_live
+    from engine import desk, store
     with store.opened() as con:
-        plan = plan_live(con, league, me, win, now)
+        d = desk.look(con, league, me, now)
+        plan = d.moves()
+    for n in d.inj.problems + d.notes:
+        print(f"note: {n}")
     r = plan.result
     print(f"\n== Engine moves for period {plan.target_period} ({plan.day}) through {plan.days[-1]}, stats through "
           f"{plan.stats_through} ==")
@@ -50,7 +53,11 @@ def engine_report(league, me, win, now) -> None:
         print("No engine move clears the bar this window.")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--old", action="store_true", help="the older scout (agents/waiver_scout.py)")
+    ap.add_argument("--engine", action="store_true", help=argparse.SUPPRESS)        # the default now
+    args = ap.parse_args(argv)
     try:
         cfg = load_config()
         league = get_league(cfg)
@@ -59,15 +66,15 @@ def main() -> int:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
 
-    now = datetime.now()
+    now = clock()
     lineup_win = decision_window(league, now)
     win = roster_window(league, lineup_win)         # after the day's first tip: the next game day
     print(f"Waiver/streaming scout - {me.team_name} - {now:%a %b %d %H:%M} {tz_label()}")
     print(lineup_win.describe(now))
     if win.rosters_locked:
         print(win.describe(now))
-    if "--engine" in sys.argv:
-        engine_report(league, me, win, now)
+    if not args.old:
+        engine_report(league, me, now)
         print("\nNo changes were made. Nothing executes without your explicit approval.")
         return 0
     rep = run_scout(league, me, cfg.year, win, now)

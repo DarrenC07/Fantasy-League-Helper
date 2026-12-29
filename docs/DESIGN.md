@@ -628,6 +628,10 @@ come from the engine, so no two disagree. Off, the older agents run exactly as b
 - **One run** (`engine/report.py`): injury data first, then lineup, add/drops and IR moves, then the extras (the plan for
   players still out on IR, trades, matchup projection, news digest, league section). An extra that fails is named in the
   post. If the lineup or the moves fail, the older agents' post goes out and its first line says so.
+- **The same start for everything** (`engine/desk.py`): the windows, the right day's rosters, the injury data and the fitted
+  models are worked out in one place. The full run and the command-line tools (`scout`, `lineup`, `trade`, `player_check`)
+  both begin there, so a script and a post show the same moves with the same ids. The tools use the engine whatever the
+  switches say about posts; `--old` runs the older agents.
 - **Injury data before the run** (`engine/live.py`): ESPN's news for the user's roster, the opponent's and the top free
   agents, and with `official_report` on, the newest official report. Lineups and alerts read both; add/drops, IR moves and
   trades read the news only. A move naming a player the report has out or doubtful says so, at an unchanged value. A

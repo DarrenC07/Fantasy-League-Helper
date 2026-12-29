@@ -1,9 +1,9 @@
 """Trade analyst. Read-only: evaluates a trade you name, or suggests fair targets. Never sends offers.
 
-  python scripts/trade.py                                  # suggestions (fair, help our lineup)
+  python scripts/trade.py                                          # the engine's ideas (engine/trades.py): fair, help our lineup
   python scripts/trade.py --give "Jalen Suggs" --get "Naz Reid"
   python scripts/trade.py --give "A,B" --get "C" --team "Team A"   # team inferred if omitted
-  python scripts/trade.py --engine [--give ... --get ...]          # the rebuilt engine (engine/trades.py), side by side
+  python scripts/trade.py --old [--give ... --get ...]             # the older analyst (agents/trade_analyst.py)
 """
 import argparse
 import sys
@@ -20,16 +20,22 @@ from core.espn_client import ESPNAuthError, get_league, get_my_team  # noqa: E40
 from core.timing import decision_window, roster_window  # noqa: E402
 
 
+clock = datetime.now
+
+
 def names(s: str) -> list[str]:
     return [x.strip() for x in s.split(",") if x.strip()]
 
 
-def engine_report(league, me, win, now, give: list[str], get: list[str], team: str | None) -> int:
+def engine_report(league, me, now, give: list[str], get: list[str], team: str | None) -> int:
     """The engine's trade ideas, or its verdict on a trade you name (engine/trades.py)."""
-    from engine import store, trades
+    from engine import desk, store, trades
     named = bool(give or get)
     with store.opened() as con:
-        plan = trades.plan_live(con, league, me, win, now, suggestions=not named)
+        d = desk.look(con, league, me, now)
+        plan = d.trades(suggestions=not named)
+    for n in d.inj.problems + d.notes:
+        print(f"note: {n}")
     for n in plan.notes:
         print(n)
     if plan.market is None:
@@ -69,13 +75,14 @@ def engine_report(league, me, win, now, give: list[str], get: list[str], team: s
     return 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--give", help="our players, comma-separated")
     ap.add_argument("--get", help="their players, comma-separated")
     ap.add_argument("--team", help="other team (inferred from --get if omitted)")
-    ap.add_argument("--engine", action="store_true", help="use the rebuilt engine (engine/trades.py)")
-    args = ap.parse_args()
+    ap.add_argument("--old", action="store_true", help="the older analyst (agents/trade_analyst.py)")
+    ap.add_argument("--engine", action="store_true", help=argparse.SUPPRESS)        # the default now
+    args = ap.parse_args(argv)
     try:
         cfg = load_config()
         league = get_league(cfg)
@@ -84,7 +91,7 @@ def main() -> int:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
 
-    now = datetime.now()
+    now = clock()
     lineup_win = decision_window(league, now)
     win = roster_window(league, lineup_win)         # after the day's first tip: the next game day
     print(f"Trade analyst - {me.team_name} - {now:%a %b %d %H:%M} {tz_label()}")
@@ -92,8 +99,8 @@ def main() -> int:
     if win.rosters_locked:
         print(win.describe(now))
 
-    if args.engine:
-        code = engine_report(league, me, win, now, names(args.give or ""), names(args.get or ""), args.team)
+    if not args.old:
+        code = engine_report(league, me, now, names(args.give or ""), names(args.get or ""), args.team)
         print("\nNo offers were sent. Nothing executes without your explicit approval.")
         return code
     if args.give or args.get:

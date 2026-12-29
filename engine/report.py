@@ -3,8 +3,9 @@ Read-only: it proposes, never moves. engine/posts.py turns an `EngineReport` int
 
 The switches (league.toml, core/league_settings.py): `official_report` lets the lineup read the NBA's report,
 `absence_curve` puts the measured absence curve into every P(plays) for days ahead, `engine_sections` takes the matchup
-projection, the news digest and the league section from the engine (off: from the older agents, `older_sections`). Add/drops, IR moves and trades read
-the news only; a move that names a player the official report has OUT or DOUBTFUL says so in its checks, at the same value.
+projection, the news digest and the league section from the engine (off: from the older agents, `older_sections`). Add/drops,
+IR moves and trades read the news only; a move that names a player the official report has OUT or DOUBTFUL says so in its
+checks, at the same value.
 
 Two windows (core/timing.py): `win` for the lineup, whose players lock one by one at their own tips, and `roster_win` for
 add/drops, IR moves and trades, which lock for everyone at the day's first tip and are for the next game day from then on.
@@ -19,9 +20,8 @@ from datetime import datetime
 from core.league_settings import current
 from core.proposal import Proposal
 from core.run_schedule import recheck_runs
-from core.timing import decision_window, roster_window
 from engine import lineup as lineups
-from engine import live, moves, official, store, week
+from engine import desk, live, moves, store, week
 from engine import trades as trading
 from engine.news_tags import NEWS_RATE
 
@@ -75,29 +75,18 @@ def run(league, me, year: int, now: datetime | None = None, get=None) -> EngineR
             print(f"{what} failed ({type(e).__name__}: {e})")
             return None
 
-    win = decision_window(league, now)
-    roster_win = roster_window(league, win)
-    tonight, later, stale = live.rosters(league, win)
-    notes += [stale] if stale else []
-    mine = live.our_team(later, me)
     opp = extra("Looking up the opponent", opponent, league, me)
-    opp = live.our_team(later, opp) if opp is not None else None
-    free = moves.fetch_pool(league)
-    ours = [p.playerId for t in (mine, opp) if t is not None for p in t.roster]
     with store.opened() as con:
-        inj = live.gather(con, league, now, win.target_slate.first_tip, ours, report=s.official_report, get=get,
-                          pause=official.PAUSE_S)
-        same, day = live.models(con, win)
-        plan = lineups.plan_live(con, tonight, live.our_team(tonight, me), win, now, news=inj.tonight(day), **same)
-        mv = moves.plan_live(con, later, mine, roster_win, now, pool_raw=free, headlines=inj.news, **same)
-        deals = extra("The trade check", trading.plan_live, con, later, mine, roster_win, now, pool_raw=free, headlines=inj.news,
-                      **same)
-        race = extra("The matchup projection", matchup, con, league, later, me, win, now, inj, same) if s.engine_sections else None
+        d = desk.look(con, league, me, now, opp, get)
+        win, inj, later, mine, opp = d.win, d.inj, d.later, d.me, d.opp
+        plan, mv = d.lineup(), d.moves()
+        deals = extra("The trade check", d.trades)
+        race = extra("The matchup projection", matchup, d) if s.engine_sections else None
         todo = mv.proposals()
         news = trading.latest_news(con, {pid for p in todo for pid in players_in(p)}, now)
-    cleared = extra("The plan for players still OUT on IR", moves.when_cleared, mv.board, mv.ros_w, same["table"]) or []
+    cleared = extra("The plan for players still OUT on IR", moves.when_cleared, mv.board, mv.ros_w, d.models["table"]) or []
     out = EngineReport(now, me.team_name, win, inj, plan, mv, cleared, deals, matchup=league.currentMatchupPeriod,
-                       roster_win=roster_win)
+                       roster_win=d.roster_win)
     for p in todo:
         p.checks += [f"[News] {name}: {news[pid]}" for pid, name in players_in(p).items() if pid in news]
     out.proposals, expired = drop_expired([p for p in [plan.proposal()] if p] + todo
@@ -110,13 +99,13 @@ def run(league, me, year: int, now: datetime | None = None, get=None) -> EngineR
     market = getattr(deals, "market", None)
     assess = (lambda tr: trading.completed(market, deals.names, tr)) if market else None
     if s.engine_sections:
-        out.news = extra("The news digest", digest, later, mine, opp, mv, now, free, plan.day)
+        out.news = extra("The news digest", digest, later, mine, opp, mv, now, d.free, plan.day)
     else:
-        older_sections(out, extra, league, later, mine, opp, year, free, assess)
+        older_sections(out, extra, league, later, mine, opp, year, d.free, assess)
     if race is not None:
         out.week = race.projection
         out.watch = extra("The league section", league_watch, league, me, year, now, race, assess=assess)
-    out.notes = inj.problems + notes
+    out.notes = inj.problems + d.notes + notes
     return out
 
 
@@ -163,23 +152,23 @@ def add_checks(r: EngineReport) -> None:
 
 # ---------------- extras ----------------
 
-def matchup(con, league, later, me, win, now: datetime, inj: live.Injuries, models: dict) -> week.Race:
+def matchup(d: desk.Desk) -> week.Race:
     """Every team's projected matchup total (our score against the opponent's and the weekly top-N race), saved for the
     alerts' before / after of a trade."""
     from agents.live_alerts import save_week_totals
-    race = week.project(con, league, later, me, win, now, inj, **models)
-    save_week_totals(race.projection, now, by="engine")
+    race = d.race()
+    save_week_totals(race.projection, d.now, by="engine")
     return race
 
 
 def digest(league, me, opp, mv: moves.MovesPlan, now: datetime, free: list, day: str):
     """News since the last report on our players, the opponent's and the free agents worth most to us."""
     from agents.news_digest import TOP_FA, save_watch
-    from engine import digest as desk
+    from engine import digest as paper
     fas = [(m.add.player_id, m.add.name) for m in mv.result.best_by_add[:TOP_FA]]
     save_watch(league.currentMatchupPeriod, opp, fas, now)          # the alert poll's opponent
     with store.opened() as con:
-        return desk.run(con, league, me, opp, fas, now, "report", day, free=[p for p, *_ in free])
+        return paper.run(con, league, me, opp, fas, now, "report", day, free=[p for p, *_ in free])
 
 
 def league_watch(league, me, year: int, now: datetime, race: week.Race, assess=None):
@@ -188,19 +177,29 @@ def league_watch(league, me, year: int, now: datetime, race: week.Race, assess=N
     return run_watch(league, me, year, now, race.projection, assess=assess, values=race.values)
 
 
+def scoring_rosters(league, later, win):
+    return later if win.phase == "stats_final" else league         # until then, tonight's starters still score
+
+
+def older_projection(league, me, year: int, win, now: datetime, free: list):
+    """The matchup projection of the older agents, with their injury adjustments. `league`: the rosters that score."""
+    from agents import adjustments
+    from agents.league_watcher import week_projection
+    adjustments.activate(league, win, now, free)
+    return week_projection(league, me, year, win, now)
+
+
 def older_sections(out: EngineReport, extra, league, later, mine, opp, year: int, free: list, assess) -> None:
     """The same three sections from the older agents (`engine_sections` off)."""
-    from agents import adjustments
-    from agents.league_watcher import run_watch, week_projection
+    from agents.league_watcher import run_watch
     from agents.live_alerts import save_week_totals
     from agents.news_digest import TOP_FA, run_news, save_watch
     now, win = out.now, out.win
-    scored = later if win.phase == "stats_final" else league       # until then, tonight's starters still score
+    scored = scoring_rosters(league, later, win)
     me = live.our_team(scored, mine)
 
     def projection():
-        adjustments.activate(scored, win, now, free)
-        wk = week_projection(scored, me, year, win, now)
+        wk = older_projection(scored, me, year, win, now, free)
         save_week_totals(wk, now)
         return wk
 
