@@ -38,6 +38,15 @@ def test_jobs_match_the_windows_tasks():
     assert by["daily"].at == time(8, 0) and by["alerts"].args == ("scripts/alerts.py", "--once")
 
 
+def test_the_all_day_windows_task_never_hands_over_to_a_new_repeat():
+    """A daily trigger repeating for 24 h ends its repeat at 00:00, just as the next one starts. On Jan 1 2027 a clock refresh
+    fell on that second and the task stopped after 00:05. One trigger that repeats without an end has no such moment."""
+    text = (Path(__file__).resolve().parent.parent / "scripts" / "install_game_night_task.ps1").read_text(encoding="utf-8")
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    assert "-Once" in code and "-RepetitionInterval" in code
+    assert "-Daily" not in code and "-RepetitionDuration" not in code
+
+
 def test_state_round_trip(tmp_path):
     s = State(tmp_path)
     s.started("alerts", T)

@@ -7,10 +7,10 @@ $IntervalMinutes = 5
 $TaskName = "FantasyManager Game-Night Runs"
 $Root = Split-Path -Parent $PSScriptRoot
 $action = New-ScheduledTaskAction -Execute (Join-Path $Root "scripts\run_game_night.cmd") -WorkingDirectory $Root
-$trigger = New-ScheduledTaskTrigger -Daily -At "00:00"
-$trigger.Repetition = (New-ScheduledTaskTrigger -Once -At "00:00" `
-    -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes) `
-    -RepetitionDuration (New-TimeSpan -Hours 24)).Repetition
+# One trigger that repeats without an end. A daily trigger with a 24-hour repeat hands over to a new repeat at 00:00.
+# That normally works, but on Jan 1 2027 Windows refreshed its clock at that second, ran the task once more at 00:05 and
+# then never again (next run time shown, every run missed). A clock refresh in the middle of a repeat did no harm.
+$trigger = New-ScheduledTaskTrigger -Once -At "00:00" -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -StartWhenAvailable `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
